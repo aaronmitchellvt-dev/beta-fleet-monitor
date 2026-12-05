@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+.output/
+.vinxi/
+.tanstack/
+*.tsbuildinfo
+
+# CDK
+cdk.out/
+cdk.context.json
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# AWS credentials (should never be in the repo, but belt and suspenders)
+.aws/
+*.pem
+
+# Logs
+*.log
+npm-debug.log*
+
+# Test coverage
+coverage/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/settings.json
+
+# Claude Code (personal settings; keep the shared ones committed)
+.claude/settings.local.json
