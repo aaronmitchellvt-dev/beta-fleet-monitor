@@ -53,9 +53,9 @@ open alerts most severe first (GSI1 ALERTS#OPEN, descending), severity filter
 ## Status
 Done: AWS account, IAM, budget alert, CLI, CDK bootstrap (us-east-1), repo on GitHub.
 Done: docs/access-patterns.md. CDK stack `BetaFleetMonitor` (DynamoDB table + GSI1, health
-Lambda, HTTP API GET /health): synths and tests pass, not yet deployed. Repo is npm workspaces
-(root package.json: infra, services; run `npm install` from the root).
-Next: deploy and test GET /health, then services/lib/keys.ts and the ingestion path.
+Lambda, HTTP API GET /health): deployed to us-east-1, GET /health returns 200. Repo is npm
+workspaces (root package.json: infra, services; run `npm install` from the root).
+Next: services/lib/keys.ts and the ingestion path.
 
 
 ## Architecture
