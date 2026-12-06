@@ -33,7 +33,7 @@ schema.
 | **Charger** | A charging station at a base. |
 | **TelemetryReading** | A battery snapshot from the simulator: state of charge (SoC), state of health (SoH), temperature, voltage, current. High volume, short-lived. |
 | **ChargingSession** | One aircraft on one charger, from start to end, with the energy delivered. |
-| **Alert** | A threshold breach (overtemperature, low SoH, charge fault). Open or resolved. |
+| **Alert** | A threshold breach (overtemperature, low SoH, charge fault). Has a severity (`CRITICAL`, `WARNING`, `INFO`) and a status (`OPEN` or `RESOLVED`). |
 
 ## 3. Item types and keys
 
@@ -45,7 +45,7 @@ schema.
 | Charger | `CHARGER#<chargerId>` | `META` | `BASE#<baseId>` | `CHARGER#<chargerId>` | |
 | TelemetryReading | `AIRCRAFT#<aircraftId>` | `TELEMETRY#<isoTimestamp>` | (not set) | (not set) | `ttl` = timestamp + 7 days (epoch seconds) |
 | ChargingSession | `AIRCRAFT#<aircraftId>` | `SESSION#<isoStart>` | `CHARGER#<chargerId>` | `SESSION#<isoStart>` | |
-| Alert (open) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>` | `ALERTS#OPEN` | `<isoTimestamp>#<aircraftId>` | |
+| Alert (open) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>` | `ALERTS#OPEN` | `<severityKey>#<isoTimestamp>#<aircraftId>` | `severityKey`: `3-CRITICAL`, `2-WARNING`, `1-INFO` |
 | Alert (resolved) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>` | (removed) | (removed) | Removing GSI1 keys drops it from the index |
 
 Every item also has a `type` attribute (`Aircraft`, `Charger`,
@@ -76,7 +76,7 @@ GSI1 holds three unrelated groupings, told apart by the GSI1PK prefix:
 |---|---|---|
 | `BASE#<baseId>` | `AIRCRAFT#<id>` / `CHARGER#<id>` | Aircraft and chargers at a base |
 | `CHARGER#<chargerId>` | `SESSION#<isoStart>` | Every session on a charger |
-| `ALERTS#OPEN` | `<isoTimestamp>#<aircraftId>` | Only alerts that are currently open |
+| `ALERTS#OPEN` | `<severityKey>#<isoTimestamp>#<aircraftId>` | Only alerts that are currently open, grouped by severity |
 
 The projection is `ALL`: index queries return full items, so nothing has to be
 fetched again from the main table.
@@ -95,7 +95,8 @@ fetched again from the main table.
 | AP8 | Chargers at a base | `Query` on GSI1 | `GSI1PK = BASE#<id>`, `GSI1SK begins_with CHARGER#` |
 | AP9 | Everything at a base | `Query` on GSI1 | `GSI1PK = BASE#<id>` |
 | AP10 | Session history for a charger (utilization) | `Query` on GSI1 | `GSI1PK = CHARGER#<id>`, `GSI1SK begins_with SESSION#` |
-| AP11 | All open alerts fleet-wide, newest first | `Query` on GSI1 | `GSI1PK = ALERTS#OPEN`, `ScanIndexForward = false` |
+| AP11 | All open alerts fleet-wide, most severe first, newest first within each severity | `Query` on GSI1 | `GSI1PK = ALERTS#OPEN`, `ScanIndexForward = false` |
+| AP12 | Open alerts of one severity, newest first (alerts feed filter) | `Query` on GSI1 | `GSI1PK = ALERTS#OPEN`, `GSI1SK begins_with 3-CRITICAL#`, `ScanIndexForward = false` |
 
 ### Write patterns
 
@@ -103,14 +104,14 @@ fetched again from the main table.
 |---|---|---|---|
 | W1 | Ingest a telemetry reading (SQS consumer) | `PutItem` + `UpdateItem` | Put `TELEMETRY#<ts>` with `ttl`. Update `META.latest` with the condition `attribute_not_exists(latest) OR latest.updatedAt < :ts` |
 | W2 | Start / end a charging session | `PutItem` / `UpdateItem` | `SESSION#<isoStart>` with GSI1 keys set to the charger |
-| W3 | Raise an alert | `PutItem` | `ALERT#<ts>` with `GSI1PK = ALERTS#OPEN` |
-| W4 | Resolve an alert | `UpdateItem` | `SET status = RESOLVED REMOVE GSI1PK, GSI1SK` |
+| W3 | Raise an alert | `PutItem` | `ALERT#<ts>` with `status = OPEN`, `severity`, `GSI1PK = ALERTS#OPEN`, `GSI1SK = <severityKey>#<ts>#<aircraftId>` |
+| W4 | Resolve an alert (alerts feed action) | `UpdateItem` | `SET status = RESOLVED, resolvedAt = :now REMOVE GSI1PK, GSI1SK` |
 
 ## 5. Design decisions and trade-offs
 
 - **ISO-8601 timestamps in sort keys.** Strings like `2026-12-06T14:00:00Z`
   sort the same way as text and as time. That is what makes `BETWEEN`
-  ranges (AP4) and newest-first queries (AP3, AP11) work. All timestamps are UTC,
+  ranges (AP4) and newest-first queries (AP3, AP11, AP12) work. All timestamps are UTC,
   in the same format and with the same precision. Mixing formats would break the
   ordering.
 
@@ -123,8 +124,19 @@ fetched again from the main table.
 
 - **Sparse index for open alerts.** DynamoDB only copies an item into a GSI if
   the item has the index's key attributes. Open alerts have `GSI1PK`. Resolving
-  one removes it, so the alert disappears from the index. AP11 reads only
+  one removes it, so the alert disappears from the index. AP11 and AP12 read only
   open alerts, however many resolved alerts pile up.
+
+- **Severity encoded in the sort key, with a rank.** Open alerts' GSI1SK
+  starts with `3-CRITICAL`, `2-WARNING` or `1-INFO`. The plain names would sort
+  alphabetically (CRITICAL, INFO, WARNING), which isn't useful. The rank digit
+  makes one descending query (AP11) return critical alerts first, newest first
+  within each severity, which is the order an operator triages in. The name
+  after the digit keeps the key readable, and `begins_with` on the prefix gives
+  the severity filter (AP12) without a second index. Trade-off: a strict
+  "newest first regardless of severity" list needs one query per severity
+  (three), merged in code. The open set is small, so that's cheap.
+  `services/lib/keys.ts` owns the mapping from severity to `severityKey`.
 
 - **One overloaded GSI instead of three.** Base membership, charger sessions,
   and open alerts each need a different "view" of the data. The GSI1PK prefixes
@@ -162,5 +174,5 @@ feature needs them:
   charging). Would need a GSI2 with `GSI2PK = STATUS#<status>`.
 - **Fleet-wide telemetry over time** (for example, average SoH trend). Better
   served by exporting to S3 and querying with Athena than by DynamoDB.
-- **Alerts by severity.** Could be added by prefixing GSI1SK on open alerts
-  with severity (`<severity>#<isoTimestamp>#<aircraftId>`).
+- **Resolved alerts fleet-wide by severity.** Resolved alerts leave GSI1 by
+  design. Reporting on them across the fleet would need a GSI2, or an export.

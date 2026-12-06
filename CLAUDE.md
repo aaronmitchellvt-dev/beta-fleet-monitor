@@ -31,7 +31,7 @@ Flow: simulator (Fargate) -> SQS -> ingestion Lambda -> DynamoDB (+ SNS for aler
 REST API: API Gateway + Lambda. Frontend: TanStack Start + TanStack Query/Router.
 
 UI views: (1) fleet overview, (2) aircraft detail with battery/temp charts and date range,
-(3) chargers and sessions, (4) alerts feed with severity filter and acknowledge action.
+(3) chargers and sessions, (4) alerts feed with severity filter and resolve action.
 
 ## DynamoDB design
 Source of truth: docs/access-patterns.md (full key tables, all access patterns, trade-offs).
@@ -41,16 +41,21 @@ Key summary:
 - Charger: PK=CHARGER#id, SK=META; GSI1PK=BASE#baseId, GSI1SK=CHARGER#id
 - Telemetry: PK=AIRCRAFT#id, SK=TELEMETRY#isoTs (7-day TTL)
 - Charging session: PK=AIRCRAFT#id, SK=SESSION#isoStart; GSI1PK=CHARGER#id, GSI1SK=SESSION#isoStart
-- Alert: PK=AIRCRAFT#id, SK=ALERT#isoTs; while open GSI1PK=ALERTS#OPEN, GSI1SK=isoTs#aircraftId
-  (sparse index: resolving removes the GSI1 keys)
+- Alert: PK=AIRCRAFT#id, SK=ALERT#isoTs; status OPEN|RESOLVED; severity CRITICAL|WARNING|INFO.
+  While open: GSI1PK=ALERTS#OPEN, GSI1SK=severityKey#isoTs#aircraftId, where severityKey is
+  3-CRITICAL | 2-WARNING | 1-INFO (rank makes descending order = most severe first).
+  Sparse index: resolving removes the GSI1 keys.
 Main patterns: fleet overview per base (GSI1 BASE#), aircraft detail (Query PK=AIRCRAFT#id),
 telemetry range (SK BETWEEN TELEMETRY#from AND TELEMETRY#to), charger sessions (GSI1 CHARGER#),
-open alerts newest first (GSI1 ALERTS#OPEN). No scans.
+open alerts most severe first (GSI1 ALERTS#OPEN, descending), severity filter
+(begins_with severityKey#). No scans.
 
 ## Status
 Done: AWS account, IAM, budget alert, CLI, CDK bootstrap (us-east-1), repo on GitHub.
-Next: write docs/access-patterns.md, then CDK stack with DynamoDB table + one Lambda
-behind API Gateway with GET /health, deployed and tested.
+Done: docs/access-patterns.md. CDK stack `BetaFleetMonitor` (DynamoDB table + GSI1, health
+Lambda, HTTP API GET /health): synths and tests pass, not yet deployed. Repo is npm workspaces
+(root package.json: infra, services; run `npm install` from the root).
+Next: deploy and test GET /health, then services/lib/keys.ts and the ingestion path.
 
 
 ## Architecture
