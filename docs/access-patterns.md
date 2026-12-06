@@ -1,0 +1,166 @@
+# DynamoDB Access Patterns
+
+Beta Fleet Monitor stores all of its data in **one DynamoDB table** with a
+generic primary key (`PK`, `SK`) and one overloaded global secondary index
+(`GSI1PK`, `GSI1SK`). This document is the spec for that design. Every key
+built in `services/lib/keys.ts` must match a row in the tables below.
+
+## 1. Why a single table
+
+In DynamoDB the efficient operations are `GetItem` (one item by full key) and
+`Query` (many items that share a partition key, optionally narrowed by a sort
+key condition). There are no joins. So the design starts from the questions the
+app needs to ask (the **access patterns**) and works backwards to keys that
+answer each one with a single request.
+
+Items that are read together are placed in the same partition. An aircraft's
+metadata, telemetry, charging sessions, and alerts all share
+`PK = AIRCRAFT#<id>`. One `Query` can then return all of them, already sorted
+by `SK`. The key attributes are generic names (`PK`, not `aircraftId`), so many
+item types can share one table and one index. This is called *index
+overloading*.
+
+This is the opposite of relational modeling, where you normalize entities first
+and work out queries later. In DynamoDB, the access patterns drive the
+schema.
+
+## 2. Entities
+
+| Entity | What it is |
+|---|---|
+| **Base** | An airfield where aircraft and chargers are located. Exists only as a key prefix, with no item of its own. |
+| **Aircraft** | An electric aircraft with one battery system. Its metadata item also holds a copy of the *latest* battery state. |
+| **Charger** | A charging station at a base. |
+| **TelemetryReading** | A battery snapshot from the simulator: state of charge (SoC), state of health (SoH), temperature, voltage, current. High volume, short-lived. |
+| **ChargingSession** | One aircraft on one charger, from start to end, with the energy delivered. |
+| **Alert** | A threshold breach (overtemperature, low SoH, charge fault). Open or resolved. |
+
+## 3. Item types and keys
+
+### Main table
+
+| Item | PK | SK | GSI1PK | GSI1SK | Notes |
+|---|---|---|---|---|---|
+| Aircraft | `AIRCRAFT#<aircraftId>` | `META` | `BASE#<baseId>` | `AIRCRAFT#<aircraftId>` | Holds a denormalized `latest` map: SoC, SoH, status, updatedAt |
+| Charger | `CHARGER#<chargerId>` | `META` | `BASE#<baseId>` | `CHARGER#<chargerId>` | |
+| TelemetryReading | `AIRCRAFT#<aircraftId>` | `TELEMETRY#<isoTimestamp>` | (not set) | (not set) | `ttl` = timestamp + 7 days (epoch seconds) |
+| ChargingSession | `AIRCRAFT#<aircraftId>` | `SESSION#<isoStart>` | `CHARGER#<chargerId>` | `SESSION#<isoStart>` | |
+| Alert (open) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>` | `ALERTS#OPEN` | `<isoTimestamp>#<aircraftId>` | |
+| Alert (resolved) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>` | (removed) | (removed) | Removing GSI1 keys drops it from the index |
+
+Every item also has a `type` attribute (`Aircraft`, `Charger`,
+`TelemetryReading`, `ChargingSession`, `Alert`). Code uses it to parse a mixed
+query result, and it makes items easy to tell apart in the console.
+
+### Example: one aircraft's partition
+
+Sort keys are compared as strings, so items group by prefix and then sort by
+time inside each group:
+
+```
+PK = AIRCRAFT#A-101
+  SK = ALERT#2026-12-06T14:02:11Z
+  SK = META
+  SK = SESSION#2026-12-06T09:00:00Z
+  SK = SESSION#2026-12-06T13:30:00Z
+  SK = TELEMETRY#2026-12-06T14:00:00Z
+  SK = TELEMETRY#2026-12-06T14:00:10Z
+  ...
+```
+
+### GSI1 (overloaded)
+
+GSI1 holds three unrelated groupings, told apart by the GSI1PK prefix:
+
+| GSI1PK | GSI1SK | Items in that partition |
+|---|---|---|
+| `BASE#<baseId>` | `AIRCRAFT#<id>` / `CHARGER#<id>` | Aircraft and chargers at a base |
+| `CHARGER#<chargerId>` | `SESSION#<isoStart>` | Every session on a charger |
+| `ALERTS#OPEN` | `<isoTimestamp>#<aircraftId>` | Only alerts that are currently open |
+
+The projection is `ALL`: index queries return full items, so nothing has to be
+fetched again from the main table.
+
+## 4. Access patterns
+
+| # | Access pattern | Operation | Keys used |
+|---|---|---|---|
+| AP1 | Get one aircraft with its latest state | `GetItem` | `PK = AIRCRAFT#<id>`, `SK = META` |
+| AP2 | Aircraft detail page (metadata, telemetry, sessions, alerts) | `Query` | `PK = AIRCRAFT#<id>` |
+| AP3 | Latest N telemetry readings for an aircraft | `Query` | `PK = AIRCRAFT#<id>`, `SK begins_with TELEMETRY#`, `ScanIndexForward = false`, `Limit = N` |
+| AP4 | Telemetry in a time range (charts) | `Query` | `PK = AIRCRAFT#<id>`, `SK BETWEEN TELEMETRY#<from> AND TELEMETRY#<to>` |
+| AP5 | Charging history for an aircraft | `Query` | `PK = AIRCRAFT#<id>`, `SK begins_with SESSION#` |
+| AP6 | Alert history for an aircraft | `Query` | `PK = AIRCRAFT#<id>`, `SK begins_with ALERT#` |
+| AP7 | Fleet overview: aircraft at a base with latest state | `Query` on GSI1 | `GSI1PK = BASE#<id>`, `GSI1SK begins_with AIRCRAFT#` |
+| AP8 | Chargers at a base | `Query` on GSI1 | `GSI1PK = BASE#<id>`, `GSI1SK begins_with CHARGER#` |
+| AP9 | Everything at a base | `Query` on GSI1 | `GSI1PK = BASE#<id>` |
+| AP10 | Session history for a charger (utilization) | `Query` on GSI1 | `GSI1PK = CHARGER#<id>`, `GSI1SK begins_with SESSION#` |
+| AP11 | All open alerts fleet-wide, newest first | `Query` on GSI1 | `GSI1PK = ALERTS#OPEN`, `ScanIndexForward = false` |
+
+### Write patterns
+
+| # | Write | Operation | Details |
+|---|---|---|---|
+| W1 | Ingest a telemetry reading (SQS consumer) | `PutItem` + `UpdateItem` | Put `TELEMETRY#<ts>` with `ttl`. Update `META.latest` with the condition `attribute_not_exists(latest) OR latest.updatedAt < :ts` |
+| W2 | Start / end a charging session | `PutItem` / `UpdateItem` | `SESSION#<isoStart>` with GSI1 keys set to the charger |
+| W3 | Raise an alert | `PutItem` | `ALERT#<ts>` with `GSI1PK = ALERTS#OPEN` |
+| W4 | Resolve an alert | `UpdateItem` | `SET status = RESOLVED REMOVE GSI1PK, GSI1SK` |
+
+## 5. Design decisions and trade-offs
+
+- **ISO-8601 timestamps in sort keys.** Strings like `2026-12-06T14:00:00Z`
+  sort the same way as text and as time. That is what makes `BETWEEN`
+  ranges (AP4) and newest-first queries (AP3, AP11) work. All timestamps are UTC,
+  in the same format and with the same precision. Mixing formats would break the
+  ordering.
+
+- **Denormalized latest state on `META`.** The fleet overview (AP7) needs
+  every aircraft's current SoC and status. Without the copy, it would take
+  one telemetry query per aircraft (an N+1 pattern). With it, the overview is one query.
+  The cost is a second write on every ingest (W1). SQS can deliver messages out
+  of order, so the update is *conditional*: an older reading can never
+  overwrite a newer one.
+
+- **Sparse index for open alerts.** DynamoDB only copies an item into a GSI if
+  the item has the index's key attributes. Open alerts have `GSI1PK`. Resolving
+  one removes it, so the alert disappears from the index. AP11 reads only
+  open alerts, however many resolved alerts pile up.
+
+- **One overloaded GSI instead of three.** Base membership, charger sessions,
+  and open alerts each need a different "view" of the data. The GSI1PK prefixes
+  (`BASE#`, `CHARGER#`, `ALERTS#`) never collide, so one index serves all three.
+  Fewer indexes means fewer items to keep in sync on write, and lower cost.
+
+- **TTL on telemetry.** Telemetry is the highest-volume item and is only useful
+  for recent charts. A `ttl` attribute (epoch seconds) lets DynamoDB delete
+  expired readings in the background at no cost, so storage stays bounded.
+  Long-term history would go to S3 if it's ever needed. Note: TTL deletion is
+  eventual (usually within days), so queries that must hide expired data also
+  filter on `ttl`.
+
+- **Hot-partition caveat.** `ALERTS#OPEN` is a single partition, and each
+  partition handles about 1,000 writes/sec. Alerts are rare, so that's fine here. At
+  real scale, the fix is write sharding: `ALERTS#OPEN#<0..9>`, then query all
+  shards and merge.
+
+- **No scans.** Every access pattern above is a `GetItem` or a `Query`. A
+  `Scan` reads (and bills for) the whole table, so it doesn't appear in any
+  request path.
+
+- **Charger metadata lives in its own partition.** Chargers are not
+  stored under the base (`PK = BASE#...`). A charger is looked up by ID on its
+  own, and placing it under a base would mean rewriting its primary key if
+  it were ever moved. Base membership is a GSI1 attribute, which is cheap to
+  change.
+
+## 6. Not yet supported
+
+These would need a new index or a different key, and are left out until a
+feature needs them:
+
+- **Aircraft by status across all bases** (for example, all aircraft currently
+  charging). Would need a GSI2 with `GSI2PK = STATUS#<status>`.
+- **Fleet-wide telemetry over time** (for example, average SoH trend). Better
+  served by exporting to S3 and querying with Athena than by DynamoDB.
+- **Alerts by severity.** Could be added by prefixing GSI1SK on open alerts
+  with severity (`<severity>#<isoTimestamp>#<aircraftId>`).
