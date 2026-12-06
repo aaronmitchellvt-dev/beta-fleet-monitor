@@ -34,15 +34,18 @@ UI views: (1) fleet overview, (2) aircraft detail with battery/temp charts and d
 (3) chargers and sessions, (4) alerts feed with severity filter and acknowledge action.
 
 ## DynamoDB design
-Single table, on-demand billing, TTL on readings, one GSI (GSI1PK/GSI1SK).
-Access patterns:
-1. List all aircraft with status and battery % (GSI1, PK=FLEET)
-2. Latest reading for an aircraft (GetItem on AIRCRAFT#id / META, which holds the latest snapshot)
-3. Readings in a time range (PK=AIRCRAFT#id, SK between READING#from and READING#to)
-4. Charger's sessions, newest first (PK=CHARGER#id, SK begins_with SESSION#)
-5. Aircraft's charging sessions (GSI1, PK=AIRCRAFT#id, begins_with SESSION#)
-6. Alerts by status, newest first (GSI1, PK=ALERTS#OPEN or ALERTS#ACKED)
-7. Acknowledge an alert (update item, move GSI1PK from ALERTS#OPEN to ALERTS#ACKED)
+Source of truth: docs/access-patterns.md (full key tables, all access patterns, trade-offs).
+Single table, on-demand billing, TTL (`ttl`) on telemetry, one overloaded GSI (GSI1PK/GSI1SK).
+Key summary:
+- Aircraft: PK=AIRCRAFT#id, SK=META (holds latest state); GSI1PK=BASE#baseId, GSI1SK=AIRCRAFT#id
+- Charger: PK=CHARGER#id, SK=META; GSI1PK=BASE#baseId, GSI1SK=CHARGER#id
+- Telemetry: PK=AIRCRAFT#id, SK=TELEMETRY#isoTs (7-day TTL)
+- Charging session: PK=AIRCRAFT#id, SK=SESSION#isoStart; GSI1PK=CHARGER#id, GSI1SK=SESSION#isoStart
+- Alert: PK=AIRCRAFT#id, SK=ALERT#isoTs; while open GSI1PK=ALERTS#OPEN, GSI1SK=isoTs#aircraftId
+  (sparse index: resolving removes the GSI1 keys)
+Main patterns: fleet overview per base (GSI1 BASE#), aircraft detail (Query PK=AIRCRAFT#id),
+telemetry range (SK BETWEEN TELEMETRY#from AND TELEMETRY#to), charger sessions (GSI1 CHARGER#),
+open alerts newest first (GSI1 ALERTS#OPEN). No scans.
 
 ## Status
 Done: AWS account, IAM, budget alert, CLI, CDK bootstrap (us-east-1), repo on GitHub.
