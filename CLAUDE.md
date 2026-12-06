@@ -31,23 +31,31 @@ Flow: simulator (Fargate) -> SQS -> ingestion Lambda -> DynamoDB (+ SNS for aler
 REST API: API Gateway + Lambda. Frontend: TanStack Start + TanStack Query/Router.
 
 UI views: (1) fleet overview, (2) aircraft detail with battery/temp charts and date range,
-(3) chargers and sessions, (4) alerts feed with severity filter and acknowledge action.
+(3) chargers and sessions, (4) alerts feed with severity filter and resolve action.
 
 ## DynamoDB design
-Single table, on-demand billing, TTL on readings, one GSI (GSI1PK/GSI1SK).
-Access patterns:
-1. List all aircraft with status and battery % (GSI1, PK=FLEET)
-2. Latest reading for an aircraft (GetItem on AIRCRAFT#id / META, which holds the latest snapshot)
-3. Readings in a time range (PK=AIRCRAFT#id, SK between READING#from and READING#to)
-4. Charger's sessions, newest first (PK=CHARGER#id, SK begins_with SESSION#)
-5. Aircraft's charging sessions (GSI1, PK=AIRCRAFT#id, begins_with SESSION#)
-6. Alerts by status, newest first (GSI1, PK=ALERTS#OPEN or ALERTS#ACKED)
-7. Acknowledge an alert (update item, move GSI1PK from ALERTS#OPEN to ALERTS#ACKED)
+Source of truth: docs/access-patterns.md (full key tables, all access patterns, trade-offs).
+Single table, on-demand billing, TTL (`ttl`) on telemetry, one overloaded GSI (GSI1PK/GSI1SK).
+Key summary:
+- Aircraft: PK=AIRCRAFT#id, SK=META (holds latest state); GSI1PK=BASE#baseId, GSI1SK=AIRCRAFT#id
+- Charger: PK=CHARGER#id, SK=META; GSI1PK=BASE#baseId, GSI1SK=CHARGER#id
+- Telemetry: PK=AIRCRAFT#id, SK=TELEMETRY#isoTs (7-day TTL)
+- Charging session: PK=AIRCRAFT#id, SK=SESSION#isoStart; GSI1PK=CHARGER#id, GSI1SK=SESSION#isoStart
+- Alert: PK=AIRCRAFT#id, SK=ALERT#isoTs; status OPEN|RESOLVED; severity CRITICAL|WARNING|INFO.
+  While open: GSI1PK=ALERTS#OPEN, GSI1SK=severityKey#isoTs#aircraftId, where severityKey is
+  3-CRITICAL | 2-WARNING | 1-INFO (rank makes descending order = most severe first).
+  Sparse index: resolving removes the GSI1 keys.
+Main patterns: fleet overview per base (GSI1 BASE#), aircraft detail (Query PK=AIRCRAFT#id),
+telemetry range (SK BETWEEN TELEMETRY#from AND TELEMETRY#to), charger sessions (GSI1 CHARGER#),
+open alerts most severe first (GSI1 ALERTS#OPEN, descending), severity filter
+(begins_with severityKey#). No scans.
 
 ## Status
 Done: AWS account, IAM, budget alert, CLI, CDK bootstrap (us-east-1), repo on GitHub.
-Next: write docs/access-patterns.md, then CDK stack with DynamoDB table + one Lambda
-behind API Gateway with GET /health, deployed and tested.
+Done: docs/access-patterns.md. CDK stack `BetaFleetMonitor` (DynamoDB table + GSI1, health
+Lambda, HTTP API GET /health): deployed to us-east-1, GET /health returns 200. Repo is npm
+workspaces (root package.json: infra, services; run `npm install` from the root).
+Next: services/lib/keys.ts and the ingestion path.
 
 
 ## Architecture
