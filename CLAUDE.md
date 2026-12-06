@@ -3,6 +3,53 @@
 Electric aircraft charging and battery health monitor. Simulated fleet telemetry
 flows through AWS to a dashboard.
 
+## Project goals and context
+This is a portfolio project I'm building in about 5 days to prepare for interviews
+at Beta Technologies (electric aircraft), applying for a full-stack role. The job
+asks for: React/TypeScript, TanStack Start or Next.js, AWS Lambda and Fargate, AWS CDK,
+REST APIs, SQL/NoSQL databases, Git and CI/CD, and agentic coding tools.
+
+About me: 4 years of experience (3 at Daimler Truck). Strong in Next.js/MUI/TypeScript
+and Python/Flask/SQLAlchemy/MSSQL/Celery/Redis/Docker. Used Jenkins before. New to AWS
+(Lambda, Fargate, CDK, DynamoDB), so this project is how I'm learning them.
+
+How to work with me:
+- The goal is understanding, not just working code. I need to explain every design choice
+  in an interview. Use plan mode for anything non-trivial and explain tradeoffs.
+- When introducing an AWS or DynamoDB concept, explain it briefly and compare it to
+  SQL/Flask equivalents where useful.
+- Keep scope small. A working, well-explained slice beats a sprawling half-finished app.
+- Prefer small commits on feature branches with PRs, so git history is clean.
+
+## Product concept
+A simulator emulates a small fleet of electric aircraft and chargers, emitting battery
+state of charge, cell temperatures, voltage, and charging session events. Backend
+ingests the readings, stores them in DynamoDB, and flags anomalies (e.g. cell temp over
+threshold). A web dashboard shows the fleet.
+
+Flow: simulator (Fargate) -> SQS -> ingestion Lambda -> DynamoDB (+ SNS for alerts)
+REST API: API Gateway + Lambda. Frontend: TanStack Start + TanStack Query/Router.
+
+UI views: (1) fleet overview, (2) aircraft detail with battery/temp charts and date range,
+(3) chargers and sessions, (4) alerts feed with severity filter and acknowledge action.
+
+## DynamoDB design
+Single table, on-demand billing, TTL on readings, one GSI (GSI1PK/GSI1SK).
+Access patterns:
+1. List all aircraft with status and battery % (GSI1, PK=FLEET)
+2. Latest reading for an aircraft (GetItem on AIRCRAFT#id / META, which holds the latest snapshot)
+3. Readings in a time range (PK=AIRCRAFT#id, SK between READING#from and READING#to)
+4. Charger's sessions, newest first (PK=CHARGER#id, SK begins_with SESSION#)
+5. Aircraft's charging sessions (GSI1, PK=AIRCRAFT#id, begins_with SESSION#)
+6. Alerts by status, newest first (GSI1, PK=ALERTS#OPEN or ALERTS#ACKED)
+7. Acknowledge an alert (update item, move GSI1PK from ALERTS#OPEN to ALERTS#ACKED)
+
+## Status
+Done: AWS account, IAM, budget alert, CLI, CDK bootstrap (us-east-1), repo on GitHub.
+Next: write docs/access-patterns.md, then CDK stack with DynamoDB table + one Lambda
+behind API Gateway with GET /health, deployed and tested.
+
+
 ## Architecture
 - infra/: AWS CDK (TypeScript). All AWS resources are defined here, never in console.
 - services/: Lambda handlers (API + SQS ingestion), TypeScript.
