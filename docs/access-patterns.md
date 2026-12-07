@@ -3,7 +3,7 @@
 Beta Fleet Monitor stores all of its data in **one DynamoDB table** with a
 generic primary key (`PK`, `SK`) and one overloaded global secondary index
 (`GSI1PK`, `GSI1SK`). This document is the spec for that design. Every key
-built in `services/lib/keys.ts` must match a row in the tables below.
+built in `services/src/lib/keys.ts` must match a row in the tables below.
 
 ## 1. Why a single table
 
@@ -45,8 +45,8 @@ schema.
 | Charger | `CHARGER#<chargerId>` | `META` | `BASE#<baseId>` | `CHARGER#<chargerId>` | |
 | TelemetryReading | `AIRCRAFT#<aircraftId>` | `TELEMETRY#<isoTimestamp>` | (not set) | (not set) | `ttl` = timestamp + 7 days (epoch seconds) |
 | ChargingSession | `AIRCRAFT#<aircraftId>` | `SESSION#<isoStart>` | `CHARGER#<chargerId>` | `SESSION#<isoStart>` | |
-| Alert (open) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>` | `ALERTS#OPEN` | `<severityKey>#<isoTimestamp>#<aircraftId>` | `severityKey`: `3-CRITICAL`, `2-WARNING`, `1-INFO` |
-| Alert (resolved) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>` | (removed) | (removed) | Removing GSI1 keys drops it from the index |
+| Alert (open) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>#<alertType>` | `ALERTS#OPEN` | `<severityKey>#<isoTimestamp>#<aircraftId>` | `severityKey`: `3-CRITICAL`, `2-WARNING`, `1-INFO`. `alertType` in the SK keeps two alerts from one reading distinct |
+| Alert (resolved) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>#<alertType>` | (removed) | (removed) | Removing GSI1 keys drops it from the index |
 
 Every item also has a `type` attribute (`Aircraft`, `Charger`,
 `TelemetryReading`, `ChargingSession`, `Alert`). Code uses it to parse a mixed
@@ -59,7 +59,7 @@ time inside each group:
 
 ```
 PK = AIRCRAFT#A-101
-  SK = ALERT#2026-12-06T14:02:11Z
+  SK = ALERT#2026-12-06T14:02:11.000Z#OVERTEMP
   SK = META
   SK = SESSION#2026-12-06T09:00:00Z
   SK = SESSION#2026-12-06T13:30:00Z
@@ -102,9 +102,9 @@ fetched again from the main table.
 
 | # | Write | Operation | Details |
 |---|---|---|---|
-| W1 | Ingest a telemetry reading (SQS consumer) | `PutItem` + `UpdateItem` | Put `TELEMETRY#<ts>` with `ttl`. Update `META.latest` with the condition `attribute_not_exists(latest) OR latest.updatedAt < :ts` |
+| W1 | Ingest a telemetry reading (SQS consumer) | `PutItem`, `GetItem`, `TransactWriteItems` | Put `TELEMETRY#<ts>` with `ttl`. Read `META` (consistent read); stop if `latest.updatedAt >= ts`. Then in one transaction: update `META.latest` only if `latest.updatedAt` still equals what was read, and put any new alerts (W3). See "Ingestion: idempotency and ordering" |
 | W2 | Start / end a charging session | `PutItem` / `UpdateItem` | `SESSION#<isoStart>` with GSI1 keys set to the charger |
-| W3 | Raise an alert | `PutItem` | `ALERT#<ts>` with `status = OPEN`, `severity`, `GSI1PK = ALERTS#OPEN`, `GSI1SK = <severityKey>#<ts>#<aircraftId>` |
+| W3 | Raise an alert (inside W1's transaction) | `Put` with `attribute_not_exists(PK)` | `ALERT#<ts>#<alertType>` with `status = OPEN`, `severity`, `GSI1PK = ALERTS#OPEN`, `GSI1SK = <severityKey>#<ts>#<aircraftId>` |
 | W4 | Resolve an alert (alerts feed action) | `UpdateItem` | `SET status = RESOLVED, resolvedAt = :now REMOVE GSI1PK, GSI1SK` |
 
 ## 5. Design decisions and trade-offs
@@ -136,7 +136,41 @@ fetched again from the main table.
   the severity filter (AP12) without a second index. Trade-off: a strict
   "newest first regardless of severity" list needs one query per severity
   (three), merged in code. The open set is small, so that's cheap.
-  `services/lib/keys.ts` owns the mapping from severity to `severityKey`.
+  `services/src/lib/keys.ts` owns the mapping from severity to `severityKey`.
+
+- **Ingestion: idempotency and ordering.** SQS standard queues deliver *at
+  least once* and *not in order*, so W1 must be safe to run twice and safe to
+  run with an old reading after a new one. A naive "put telemetry, update
+  latest, put alert" sequence has two bugs: a crash between the update and the
+  alert put loses the alert forever (the retry sees latest already updated), and
+  a battery that stays hot raises a new alert on every reading. The fix:
+  1. Put `TELEMETRY#<ts>` (idempotent: same key, same data).
+  2. Read `META` with a strongly consistent read. If `latest.updatedAt >= ts`,
+     the message is a duplicate or arrived late: stop. The reading is still
+     stored for charts.
+  3. Compute alerts **edge-triggered**: compare each alert type's severity with
+     the previous reading's (stored as `latest.alertLevels`), and raise only on an
+     increase (none → WARNING, WARNING → CRITICAL).
+  4. `TransactWriteItems`: update `META.latest` **only if `latest.updatedAt`
+     still equals the value read in step 2**, and put the new alerts. All or
+     nothing.
+
+  Step 4 is **optimistic locking**, the same idea as SQLAlchemy's
+  `version_id_col`. If another invocation updated the aircraft in between, the
+  transaction is cancelled, the message fails, SQS retries it, and the retry
+  recomputes against fresh state. There are no locks and no lost or duplicate
+  alerts. Messages that fail 3 times move to a dead-letter queue (DLQ).
+
+  *Alternative considered:* an SQS FIFO queue with `MessageGroupId = aircraftId`
+  gives per-aircraft ordering and deduplication, so steps 2 and 4 would be simpler.
+  It wasn't chosen because the standard queue is simpler to operate, has no
+  throughput ceiling, and the conditional writes above already make ordering
+  safe.
+
+  *Known limitation:* a value hovering right at a threshold (54.9 °C, 55.1 °C,
+  54.9 °C, ...) raises an alert on every upward crossing. The usual fix is
+  **hysteresis**: clear the alert level only after the value drops some margin
+  below the threshold (for example 50 °C).
 
 - **One overloaded GSI instead of three.** Base membership, charger sessions,
   and open alerts each need a different "view" of the data. The GSI1PK prefixes

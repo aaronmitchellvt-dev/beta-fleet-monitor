@@ -41,7 +41,7 @@ Key summary:
 - Charger: PK=CHARGER#id, SK=META; GSI1PK=BASE#baseId, GSI1SK=CHARGER#id
 - Telemetry: PK=AIRCRAFT#id, SK=TELEMETRY#isoTs (7-day TTL)
 - Charging session: PK=AIRCRAFT#id, SK=SESSION#isoStart; GSI1PK=CHARGER#id, GSI1SK=SESSION#isoStart
-- Alert: PK=AIRCRAFT#id, SK=ALERT#isoTs; status OPEN|RESOLVED; severity CRITICAL|WARNING|INFO.
+- Alert: PK=AIRCRAFT#id, SK=ALERT#isoTs#alertType; status OPEN|RESOLVED; severity CRITICAL|WARNING|INFO.
   While open: GSI1PK=ALERTS#OPEN, GSI1SK=severityKey#isoTs#aircraftId, where severityKey is
   3-CRITICAL | 2-WARNING | 1-INFO (rank makes descending order = most severe first).
   Sparse index: resolving removes the GSI1 keys.
@@ -49,13 +49,18 @@ Main patterns: fleet overview per base (GSI1 BASE#), aircraft detail (Query PK=A
 telemetry range (SK BETWEEN TELEMETRY#from AND TELEMETRY#to), charger sessions (GSI1 CHARGER#),
 open alerts most severe first (GSI1 ALERTS#OPEN, descending), severity filter
 (begins_with severityKey#). No scans.
+Ingestion (W1) is idempotent and order-safe: conditional transaction with an optimistic lock on
+latest.updatedAt; alerts are edge-triggered (raised only when severity increases).
 
 ## Status
 Done: AWS account, IAM, budget alert, CLI, CDK bootstrap (us-east-1), repo on GitHub.
 Done: docs/access-patterns.md. CDK stack `BetaFleetMonitor` (DynamoDB table + GSI1, health
 Lambda, HTTP API GET /health): deployed to us-east-1, GET /health returns 200. Repo is npm
-workspaces (root package.json: infra, services; run `npm install` from the root).
-Next: services/lib/keys.ts and the ingestion path.
+workspaces (root package.json: infra, services, shared; run `npm install` from the root).
+Day 2 (branch feat/ingestion): shared/ zod telemetry schema, services/src/lib/keys.ts, ingestion
+Lambda fed by TelemetryQueue (+ DLQ). Tests pass. Not yet deployed.
+Next: deploy and test ingestion end-to-end with the AWS CLI. Then Day 3: simulator on Fargate and
+read API routes. SNS alert notifications deferred.
 
 
 ## Architecture
@@ -63,10 +68,11 @@ Next: services/lib/keys.ts and the ingestion path.
 - services/: Lambda handlers (API + SQS ingestion), TypeScript.
 - simulator/: Containerized telemetry generator, runs on ECS Fargate.
 - web/: TanStack Start app (TanStack Router + Query), TypeScript.
-- shared/: Types shared across packages.
+- shared/: Types and zod schemas shared across packages (@bfm/shared; imported as TS source).
 - Data: single DynamoDB table (PK/SK + GSI1). See docs/access-patterns.md.
 
 ## Commands
+- All packages (from repo root): `npm install`, `npm run typecheck`, `npm test`
 - Infra: `cd infra && npx cdk synth | diff | deploy`
 - Web: `cd web && npm run dev | test | lint`
 - Typecheck everything before committing.
@@ -74,7 +80,7 @@ Next: services/lib/keys.ts and the ingestion path.
 ## Conventions
 - TypeScript strict mode; no `any` without a comment explaining why.
 - Lambda handlers stay thin: parse input, call a function in a separate module, return.
-- DynamoDB key construction lives in one module (services/lib/keys.ts); never build keys inline.
+- DynamoDB key construction lives in one module (services/src/lib/keys.ts); never build keys inline.
 - Region is us-east-1. Node 22.
 - Small commits, branch per feature, conventional commit messages.
 
