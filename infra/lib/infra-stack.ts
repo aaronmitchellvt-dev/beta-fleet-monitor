@@ -9,6 +9,7 @@ import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations
 import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { Construct } from 'constructs';
+import { Simulator } from './simulator';
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
 
@@ -136,7 +137,19 @@ export class InfraStack extends cdk.Stack {
       }),
     );
 
+    // ---------- Simulator: Fargate Spot service publishing to the queue ----------
+
+    // Pause with `cdk deploy -c simulatorTasks=0` (no running task, ~$0).
+    const simulatorTasks = Number(this.node.tryGetContext('simulatorTasks') ?? 1);
+    const simulator = new Simulator(this, 'Simulator', {
+      queue: this.telemetryQueue,
+      desiredCount: simulatorTasks,
+      tickSeconds: 15,
+    });
+
     new cdk.CfnOutput(this, 'ApiUrl', { value: this.httpApi.apiEndpoint });
+    new cdk.CfnOutput(this, 'SimulatorCluster', { value: simulator.service.cluster.clusterName });
+    new cdk.CfnOutput(this, 'SimulatorService', { value: simulator.service.serviceName });
     new cdk.CfnOutput(this, 'TableName', { value: this.table.tableName });
     new cdk.CfnOutput(this, 'TelemetryQueueUrl', { value: this.telemetryQueue.queueUrl });
     new cdk.CfnOutput(this, 'TelemetryDlqUrl', { value: telemetryDlq.queueUrl });

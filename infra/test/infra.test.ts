@@ -82,8 +82,8 @@ test('API Lambda can read (table and GSI1) and update, nothing else', () => {
   });
 });
 
-test('Lambda logs expire after one week', () => {
-  template.resourceCountIs('AWS::Logs::LogGroup', 3);
+test('Lambda and simulator logs expire after one week', () => {
+  template.resourceCountIs('AWS::Logs::LogGroup', 4);
   template.allResourcesProperties('AWS::Logs::LogGroup', {
     RetentionInDays: 7,
   });
@@ -117,5 +117,54 @@ test('ingest Lambda gets only the DynamoDB actions it uses', () => {
         }),
       ]),
     },
+  });
+});
+
+describe('simulator', () => {
+  test('runs on Fargate Spot, arm64, with a public IP instead of a NAT gateway', () => {
+    template.resourceCountIs('AWS::EC2::NatGateway', 0);
+    template.resourceCountIs('AWS::EC2::VPCEndpoint', 0);
+    template.hasResourceProperties('AWS::ECS::Service', {
+      DesiredCount: 1,
+      CapacityProviderStrategy: [{ CapacityProvider: 'FARGATE_SPOT', Weight: 1 }],
+      NetworkConfiguration: { AwsvpcConfiguration: Match.objectLike({ AssignPublicIp: 'ENABLED' }) },
+      DeploymentConfiguration: Match.objectLike({
+        MinimumHealthyPercent: 0,
+        MaximumPercent: 100,
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true },
+      }),
+    });
+    template.hasResourceProperties('AWS::ECS::TaskDefinition', {
+      Cpu: '256',
+      Memory: '512',
+      RuntimePlatform: { CpuArchitecture: 'ARM64', OperatingSystemFamily: 'LINUX' },
+    });
+  });
+
+  test('accepts no inbound traffic', () => {
+    template.allResourcesProperties('AWS::EC2::SecurityGroup', {
+      SecurityGroupIngress: Match.absent(),
+    });
+  });
+
+  test('task role may send to the queue', () => {
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: Match.arrayWith(['sqs:SendMessage']),
+            Effect: 'Allow',
+          }),
+        ]),
+      },
+    });
+  });
+
+  test('can be paused with -c simulatorTasks=0', () => {
+    const app = new cdk.App({ context: { simulatorTasks: 0 } });
+    const stack = new InfraStack(app, 'PausedStack', {
+      env: { account: '123456789012', region: 'us-east-1' },
+    });
+    Template.fromStack(stack).hasResourceProperties('AWS::ECS::Service', { DesiredCount: 0 });
   });
 });
