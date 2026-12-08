@@ -1,0 +1,24 @@
+{
+  "name": "simulator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Simulated fleet of electric aircraft and chargers; publishes telemetry and session events to SQS.",
+  "scripts": {
+    "simulate": "tsx src/main.ts",
+    "typecheck": "tsc -p .",
+    "test": "jest"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sqs": "^3.1186.0",
+    "@bfm/shared": "*"
+  },
+  "devDependencies": {
+    "@swc/core": "^1.15.0",
+    "@swc/jest": "^0.2.39",
+    "@types/jest": "^30",
+    "@types/node": "^24.10.1",
+    "jest": "^30",
+    "tsx": "^4.23.0",
+    "typescript": "~7.0.2"
+  }
+}
