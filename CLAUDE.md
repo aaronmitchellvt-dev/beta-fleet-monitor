@@ -56,12 +56,15 @@ latest.updatedAt; alerts are edge-triggered (raised only when severity increases
 Done: AWS account, IAM, budget alert, CLI, CDK bootstrap (us-east-1), repo on GitHub.
 Done: docs/access-patterns.md. CDK stack `BetaFleetMonitor` (DynamoDB table + GSI1, health
 Lambda, HTTP API GET /health): deployed to us-east-1, GET /health returns 200. Repo is npm
-workspaces (root package.json: infra, services, shared; run `npm install` from the root).
+workspaces (root package.json: infra, services, shared, simulator; run `npm install` from the root).
 Day 2 (branch feat/ingestion): shared/ zod telemetry schema, services/src/lib/keys.ts, ingestion
 Lambda fed by TelemetryQueue (+ DLQ). Deployed and verified end-to-end with the AWS CLI (normal
 reading, edge-triggered WARNING then CRITICAL, stale reading ignored, malformed message to DLQ).
-Next: Day 3: simulator on Fargate (plus session events and charger items) and read API routes.
-SNS alert notifications deferred.
+Day 3 (branch feat/simulator-and-read-api): charging session events (W2) and charger status;
+read API (one ApiFn Lambda, 9 routes, CORS for localhost:3000, throttled); simulator workspace
+running as an always-on Fargate Spot service (~$13/month; pause with -c simulatorTasks=0).
+All deployed and verified.
+Next: Day 4: TanStack Start dashboard in web/ (the four UI views). SNS alert notifications deferred.
 
 
 ## Architecture
@@ -74,7 +77,11 @@ SNS alert notifications deferred.
 
 ## Commands
 - All packages (from repo root): `npm install`, `npm run typecheck`, `npm test`
-- Infra: `cd infra && npx cdk synth | diff | deploy`
+- Infra: `cd infra && npx cdk synth | diff | deploy`. Deploy needs Docker Desktop running
+  (CDK builds the simulator image). Pause the simulator: `npx cdk deploy -c simulatorTasks=0` (a later deploy without
+  the flag starts it again).
+- Simulator locally: `QUEUE_URL=<TelemetryQueueUrl output> npm run simulate -w simulator`
+  (Ctrl-C ends open sessions cleanly).
 - Web: `cd web && npm run dev | test | lint`
 - Typecheck everything before committing.
 

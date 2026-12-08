@@ -42,9 +42,9 @@ schema.
 | Item | PK | SK | GSI1PK | GSI1SK | Notes |
 |---|---|---|---|---|---|
 | Aircraft | `AIRCRAFT#<aircraftId>` | `META` | `BASE#<baseId>` | `AIRCRAFT#<aircraftId>` | Holds a denormalized `latest` map: SoC, SoH, status, updatedAt |
-| Charger | `CHARGER#<chargerId>` | `META` | `BASE#<baseId>` | `CHARGER#<chargerId>` | |
+| Charger | `CHARGER#<chargerId>` | `META` | `BASE#<baseId>` | `CHARGER#<chargerId>` | `status` (`IN_USE`/`AVAILABLE`), `currentAircraftId`, `lastEventAt` (ordering guard, see W2) |
 | TelemetryReading | `AIRCRAFT#<aircraftId>` | `TELEMETRY#<isoTimestamp>` | (not set) | (not set) | `ttl` = timestamp + 7 days (epoch seconds) |
-| ChargingSession | `AIRCRAFT#<aircraftId>` | `SESSION#<isoStart>` | `CHARGER#<chargerId>` | `SESSION#<isoStart>` | |
+| ChargingSession | `AIRCRAFT#<aircraftId>` | `SESSION#<isoStart>` | `CHARGER#<chargerId>` | `SESSION#<isoStart>` | `status` (`ACTIVE`/`COMPLETED`), `endedAt`, `energyKwh` |
 | Alert (open) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>#<alertType>` | `ALERTS#OPEN` | `<severityKey>#<isoTimestamp>#<aircraftId>` | `severityKey`: `3-CRITICAL`, `2-WARNING`, `1-INFO`. `alertType` in the SK keeps two alerts from one reading distinct |
 | Alert (resolved) | `AIRCRAFT#<aircraftId>` | `ALERT#<isoTimestamp>#<alertType>` | (removed) | (removed) | Removing GSI1 keys drops it from the index |
 
@@ -103,7 +103,7 @@ fetched again from the main table.
 | # | Write | Operation | Details |
 |---|---|---|---|
 | W1 | Ingest a telemetry reading (SQS consumer) | `PutItem`, `GetItem`, `TransactWriteItems` | Put `TELEMETRY#<ts>` with `ttl`. Read `META` (consistent read); stop if `latest.updatedAt >= ts`. Then in one transaction: update `META.latest` only if `latest.updatedAt` still equals what was read, and put any new alerts (W3). See "Ingestion: idempotency and ordering" |
-| W2 | Start / end a charging session | `PutItem` / `UpdateItem` | `SESSION#<isoStart>` with GSI1 keys set to the charger |
+| W2 | Start / end a charging session (SQS consumer, same queue as W1) | 2 × `UpdateItem` | Upsert `SESSION#<isoStart>` with GSI1 keys set to the charger; START sets `status = if_not_exists(status, ACTIVE)`, END sets `COMPLETED`, `endedAt`, `energyKwh`. Update charger `META` only if `lastEventAt < :eventTime`. See "Charging sessions: two writes, no transaction" |
 | W3 | Raise an alert (inside W1's transaction) | `Put` with `attribute_not_exists(PK)` | `ALERT#<ts>#<alertType>` with `status = OPEN`, `severity`, `GSI1PK = ALERTS#OPEN`, `GSI1SK = <severityKey>#<ts>#<aircraftId>` |
 | W4 | Resolve an alert (alerts feed action) | `UpdateItem` | `SET status = RESOLVED, resolvedAt = :now REMOVE GSI1PK, GSI1SK` |
 
@@ -172,6 +172,27 @@ fetched again from the main table.
   **hysteresis**: clear the alert level only after the value drops some margin
   below the threshold (for example 50 °C).
 
+- **Charging sessions: two writes, no transaction.** A session event updates
+  the session item and the charger's status. Each write is safe on its own:
+  - The session is an upsert keyed by `(aircraftId, startedAt)`, and both START
+    and END write every identity field, so whichever arrives first creates a
+    complete item. START uses `if_not_exists(status, ACTIVE)`, so an END that
+    arrived first is never undone.
+  - The charger update is conditional on `lastEventAt < :eventTime`. An older
+    or duplicate event fails the condition and is skipped (logged as STALE).
+
+  W1 needs a transaction because an alert is computed from the state it reads.
+  Here there is no invariant spanning the two items, so a transaction would add
+  cost (2x write units) without protecting anything. If the second write fails,
+  SQS retries the message and the first write repeats harmlessly.
+
+  The charger guard is strict (`<`), so the simulator never reuses a freed
+  charger on the same tick: an END and the next START never share a timestamp.
+
+  *Known limitation:* if the simulator crashes mid-charge, that session stays
+  `ACTIVE`. A graceful stop (SIGTERM from ECS) ends open sessions first. The
+  charger's status corrects itself on its next session event.
+
 - **One overloaded GSI instead of three.** Base membership, charger sessions,
   and open alerts each need a different "view" of the data. The GSI1PK prefixes
   (`BASE#`, `CHARGER#`, `ALERTS#`) never collide, so one index serves all three.
@@ -199,7 +220,43 @@ fetched again from the main table.
   it were ever moved. Base membership is a GSI1 attribute, which is cheap to
   change.
 
-## 6. Not yet supported
+## 6. REST API
+
+One Lambda serves every route (HTTP API passes the matched route as
+`event.routeKey`; `services/src/lib/api/routes.ts` maps it to a handler). Each
+route is one access pattern. Response types live in `shared/src/api.ts`, so the
+dashboard compiles against the same contract.
+
+| Route | Pattern | Notes |
+|---|---|---|
+| `GET /bases/{baseId}/aircraft` | AP7 | Fleet overview with latest state |
+| `GET /bases/{baseId}/chargers` | AP8 | |
+| `GET /aircraft/{aircraftId}` | AP1 | 404 if unknown |
+| `GET /aircraft/{aircraftId}/telemetry?from&to&limit&cursor` | AP4 | Default: last hour, limit 500 (max 1000). Filters `ttl > now`. Paginated |
+| `GET /aircraft/{aircraftId}/sessions` | AP5 | Newest 50 |
+| `GET /aircraft/{aircraftId}/alerts` | AP6 | Newest 50, open and resolved |
+| `GET /chargers/{chargerId}/sessions` | AP10 | Newest 50 |
+| `GET /alerts?severity=` | AP11 / AP12 | Open alerts, most severe first |
+| `POST /aircraft/{aircraftId}/alerts/resolve` | W4 | Body `{raisedAt, alertType}`. 404 if missing, 409 if already resolved |
+
+- **AP2 is not exposed.** A query on the whole aircraft partition would return
+  every telemetry reading (about 40,000 over 7 days). The detail page calls the
+  narrow routes instead.
+- **Pagination.** DynamoDB returns `LastEvaluatedKey` when a query stops early;
+  the API returns it as an opaque base64url `nextCursor`. A cursor comes from the
+  client, so it's checked to be a key inside the partition and SK range being
+  queried before it's used as `ExclusiveStartKey`.
+- **404 vs 409 on resolve, in one request.** The update is conditional on
+  `status = OPEN` and asks for `ReturnValuesOnConditionCheckFailure: ALL_OLD`:
+  if the condition fails, an item in the error means "already resolved", no item
+  means "not found".
+- **Validation.** Path IDs must match `[A-Za-z0-9_-]{1,64}`, so a `#` can never
+  reach a key. Query strings and bodies are validated with zod; invalid input is
+  400. Unexpected errors are logged and returned as a generic 500.
+- **No authentication yet.** Stage throttling (20 req/s, burst 40) caps what a
+  misbehaving client can cost. Auth (a Cognito JWT authorizer) is future work.
+
+## 7. Not yet supported
 
 These would need a new index or a different key, and are left out until a
 feature needs them:
@@ -210,3 +267,5 @@ feature needs them:
   served by exporting to S3 and querying with Athena than by DynamoDB.
 - **Resolved alerts fleet-wide by severity.** Resolved alerts leave GSI1 by
   design. Reporting on them across the fleet would need a GSI2, or an export.
+- **Session and alert history beyond the newest 50.** Those routes return one
+  page; adding a cursor works the same way as telemetry.
