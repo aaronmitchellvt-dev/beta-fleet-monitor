@@ -34,7 +34,7 @@ test('table has PK/SK, GSI1, on-demand billing, and TTL', () => {
 });
 
 test('every Lambda runs Node 22 on arm64', () => {
-  template.resourceCountIs('AWS::Lambda::Function', 2);
+  template.resourceCountIs('AWS::Lambda::Function', 3);
   template.allResourcesProperties('AWS::Lambda::Function', {
     Runtime: 'nodejs22.x',
     Architectures: ['arm64'],
@@ -42,15 +42,48 @@ test('every Lambda runs Node 22 on arm64', () => {
   });
 });
 
-test('HTTP API routes GET /health', () => {
+test('HTTP API has /health plus one route per access pattern', () => {
   template.resourceCountIs('AWS::ApiGatewayV2::Api', 1);
-  template.hasResourceProperties('AWS::ApiGatewayV2::Route', {
-    RouteKey: 'GET /health',
+  template.resourceCountIs('AWS::ApiGatewayV2::Route', 10);
+  for (const routeKey of [
+    'GET /health',
+    'GET /bases/{baseId}/aircraft',
+    'GET /aircraft/{aircraftId}/telemetry',
+    'GET /alerts',
+    'POST /aircraft/{aircraftId}/alerts/resolve',
+  ]) {
+    template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: routeKey });
+  }
+});
+
+test('API allows the local dashboard origin and is throttled', () => {
+  template.hasResourceProperties('AWS::ApiGatewayV2::Api', {
+    CorsConfiguration: Match.objectLike({ AllowOrigins: ['http://localhost:3000'] }),
+  });
+  template.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
+    StageName: '$default',
+    DefaultRouteSettings: { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+  });
+});
+
+test('API Lambda can read (table and GSI1) and update, nothing else', () => {
+  template.hasResourceProperties('AWS::IAM::Policy', {
+    PolicyDocument: {
+      Statement: Match.arrayWith([
+        Match.objectLike({
+          Action: ['dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:UpdateItem'],
+          Effect: 'Allow',
+          Resource: Match.arrayWith([
+            Match.objectLike({ 'Fn::Join': Match.arrayWith([Match.arrayWith(['/index/*'])]) }),
+          ]),
+        }),
+      ]),
+    },
   });
 });
 
 test('Lambda logs expire after one week', () => {
-  template.resourceCountIs('AWS::Logs::LogGroup', 2);
+  template.resourceCountIs('AWS::Logs::LogGroup', 3);
   template.allResourcesProperties('AWS::Logs::LogGroup', {
     RetentionInDays: 7,
   });
