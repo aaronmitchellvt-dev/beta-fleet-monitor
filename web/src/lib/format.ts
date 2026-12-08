@@ -7,6 +7,9 @@ export const TEMP_CRITICAL_C = 65;
 /** An aircraft with no reading for this long is shown as stale. */
 export const STALE_AFTER_MS = 60_000;
 
+/** Most severe first. Kept here (not imported from shared's zod enum) to keep zod out of the bundle. */
+export const SEVERITIES = ['CRITICAL', 'WARNING', 'INFO'] as const satisfies readonly Severity[];
+
 type Color = 'default' | 'primary' | 'secondary' | 'error' | 'info' | 'success' | 'warning';
 
 export const SEVERITY_COLOR: Record<Severity, Color> = {
