@@ -4,8 +4,8 @@ import { z } from 'zod';
  * The contract between the simulator (producer) and the ingestion Lambda (consumer).
  * One message = one battery snapshot for one aircraft, sent to the telemetry SQS queue.
  *
- * `type` is a discriminator so other event kinds (e.g. charging sessions) can be added
- * later as a z.discriminatedUnion without breaking existing consumers.
+ * `type` is the discriminator of IngestMessage (see index.ts), which also accepts
+ * charging session events on the same queue.
  */
 export const AircraftStatus = z.enum(['IDLE', 'CHARGING', 'IN_FLIGHT']);
 export type AircraftStatus = z.infer<typeof AircraftStatus>;
