@@ -5,6 +5,7 @@ import {
   Button,
   Grid,
   Paper,
+  Skeleton,
   Stack,
   Table,
   TableBody,
@@ -17,7 +18,7 @@ import {
 } from '@mui/material';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, notFound, useRouter } from '@tanstack/react-router';
-import type { ReactNode } from 'react';
+import { type ReactNode, Suspense, lazy } from 'react';
 import { ApiError } from '../api/client';
 import {
   aircraftAlertsQuery,
@@ -28,7 +29,6 @@ import {
 import { SeverityChip, SocBar, StatusChip } from '../components/chips';
 import { TextLink } from '../components/links';
 import { NotFound } from '../components/NotFound';
-import { TelemetryChart } from '../components/TelemetryChart';
 import {
   TEMP_CRITICAL_C,
   TEMP_WARNING_C,
@@ -66,6 +66,10 @@ export const Route = createFileRoute('/aircraft/$aircraftId')({
   notFoundComponent: () => <NotFound message="No aircraft with that ID." />,
   component: AircraftDetail,
 });
+
+// The chart library is most of the bundle and only this page uses it, so it loads
+// on demand: visiting the fleet overview never downloads it.
+const TelemetryChart = lazy(() => import('../components/TelemetryChart'));
 
 const soc = (p: TelemetryPoint) => p.soc;
 const temp = (p: TelemetryPoint) => p.cellTempMaxC;
@@ -147,26 +151,28 @@ function AircraftDetail() {
         <Alert severity="info">This range has more readings than the chart loads; showing the earliest ones.</Alert>
       )}
 
-      <Grid container spacing={2}>
-        <Grid size={{ xs: 12, lg: 6 }}>
-          <TelemetryChart title="State of charge" unit="%" points={telemetry.points} value={soc} color="#66bb6a" yMin={0} yMax={100} />
+      <Suspense fallback={<Skeleton variant="rounded" height={300} />}>
+        <Grid container spacing={2}>
+          <Grid size={{ xs: 12, lg: 6 }}>
+            <TelemetryChart title="State of charge" unit="%" points={telemetry.points} value={soc} color="#66bb6a" yMin={0} yMax={100} />
+          </Grid>
+          <Grid size={{ xs: 12, lg: 6 }}>
+            <TelemetryChart
+              title="Cell temperature (max)"
+              unit="°C"
+              points={telemetry.points}
+              value={temp}
+              color="#4fc3f7"
+              yMin={10}
+              yMax={75}
+              thresholds={[
+                { value: TEMP_WARNING_C, label: `Warning ${TEMP_WARNING_C} °C`, color: '#ffa726' },
+                { value: TEMP_CRITICAL_C, label: `Critical ${TEMP_CRITICAL_C} °C`, color: '#f44336' },
+              ]}
+            />
+          </Grid>
         </Grid>
-        <Grid size={{ xs: 12, lg: 6 }}>
-          <TelemetryChart
-            title="Cell temperature (max)"
-            unit="°C"
-            points={telemetry.points}
-            value={temp}
-            color="#4fc3f7"
-            yMin={10}
-            yMax={75}
-            thresholds={[
-              { value: TEMP_WARNING_C, label: `Warning ${TEMP_WARNING_C} °C`, color: '#ffa726' },
-              { value: TEMP_CRITICAL_C, label: `Critical ${TEMP_CRITICAL_C} °C`, color: '#f44336' },
-            ]}
-          />
-        </Grid>
-      </Grid>
+      </Suspense>
 
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, lg: 6 }}>

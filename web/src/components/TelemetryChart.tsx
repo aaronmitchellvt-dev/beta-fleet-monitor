@@ -25,7 +25,7 @@ interface Props {
 /** Max points drawn; more would exceed the chart's pixel width anyway. */
 const MAX_POINTS = 500;
 
-export function TelemetryChart({ title, points, value, unit, color, yMin, yMax, thresholds = [] }: Props) {
+export default function TelemetryChart({ title, points, value, unit, color, yMin, yMax, thresholds = [] }: Props) {
   // Downsample per metric: min/max bucketing keeps this metric's spikes visible.
   const sampled = useMemo(() => downsampleMinMax(points, value, MAX_POINTS), [points, value]);
 
