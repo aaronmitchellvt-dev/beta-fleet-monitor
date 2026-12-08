@@ -17,6 +17,7 @@ export interface Gsi1Key {
 export const META_SK = 'META';
 export const TELEMETRY_PREFIX = 'TELEMETRY#';
 export const ALERT_PREFIX = 'ALERT#';
+export const SESSION_PREFIX = 'SESSION#';
 export const OPEN_ALERTS_PK = 'ALERTS#OPEN';
 
 /**
@@ -89,4 +90,28 @@ export function openAlertGsi1(severity: Severity, ts: string, aircraftId: string
     GSI1PK: OPEN_ALERTS_PK,
     GSI1SK: `${SEVERITY_KEY[severity]}#${normalizeTimestamp(ts)}#${id(aircraftId, 'aircraftId')}`,
   };
+}
+
+function chargerPk(chargerId: string): string {
+  return `CHARGER#${id(chargerId, 'chargerId')}`;
+}
+
+/** Charger metadata + current status. */
+export function chargerMetaKey(chargerId: string): PrimaryKey {
+  return { PK: chargerPk(chargerId), SK: META_SK };
+}
+
+/** AP8/AP9: charger membership in a base. */
+export function chargerBaseGsi1(baseId: string, chargerId: string): Gsi1Key {
+  return { GSI1PK: `BASE#${id(baseId, 'baseId')}`, GSI1SK: chargerPk(chargerId) };
+}
+
+/** AP5: one charging session, in the aircraft's partition. */
+export function sessionKey(aircraftId: string, startedAt: string): PrimaryKey {
+  return { PK: aircraftPk(aircraftId), SK: `${SESSION_PREFIX}${normalizeTimestamp(startedAt)}` };
+}
+
+/** AP10: the same session, listed under its charger. */
+export function chargerSessionGsi1(chargerId: string, startedAt: string): Gsi1Key {
+  return { GSI1PK: chargerPk(chargerId), GSI1SK: `${SESSION_PREFIX}${normalizeTimestamp(startedAt)}` };
 }
