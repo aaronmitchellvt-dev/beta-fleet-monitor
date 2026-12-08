@@ -58,9 +58,10 @@ Done: docs/access-patterns.md. CDK stack `BetaFleetMonitor` (DynamoDB table + GS
 Lambda, HTTP API GET /health): deployed to us-east-1, GET /health returns 200. Repo is npm
 workspaces (root package.json: infra, services, shared; run `npm install` from the root).
 Day 2 (branch feat/ingestion): shared/ zod telemetry schema, services/src/lib/keys.ts, ingestion
-Lambda fed by TelemetryQueue (+ DLQ). Tests pass. Not yet deployed.
-Next: deploy and test ingestion end-to-end with the AWS CLI. Then Day 3: simulator on Fargate and
-read API routes. SNS alert notifications deferred.
+Lambda fed by TelemetryQueue (+ DLQ). Deployed and verified end-to-end with the AWS CLI (normal
+reading, edge-triggered WARNING then CRITICAL, stale reading ignored, malformed message to DLQ).
+Next: Day 3: simulator on Fargate (plus session events and charger items) and read API routes.
+SNS alert notifications deferred.
 
 
 ## Architecture
