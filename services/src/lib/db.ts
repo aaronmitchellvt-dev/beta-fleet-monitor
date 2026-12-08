@@ -1,22 +1,39 @@
 /**
- * DynamoDB implementation of FleetRepo. The only module that talks to DynamoDB.
+ * DynamoDB implementation of the ingestion ports (FleetRepo + SessionRepo).
+ * db-read.ts is the read side; these two modules are the only ones that talk to DynamoDB.
  * All keys come from keys.ts.
  */
-import { DynamoDBClient, TransactionCanceledException } from '@aws-sdk/client-dynamodb';
+import {
+  ConditionalCheckFailedException,
+  DynamoDBClient,
+  TransactionCanceledException,
+} from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   TransactWriteCommand,
+  UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import {
   type AircraftMeta,
   type CommitLatestInput,
   ConcurrentUpdateError,
-  type FleetRepo,
   type TelemetryRecord,
 } from './ingest';
-import { aircraftBaseGsi1, aircraftMetaKey, alertKey, openAlertGsi1, telemetryKey } from './keys';
+import type { IngestRepo } from './ingest-batch';
+import {
+  aircraftBaseGsi1,
+  aircraftMetaKey,
+  alertKey,
+  chargerBaseGsi1,
+  chargerMetaKey,
+  chargerSessionGsi1,
+  openAlertGsi1,
+  sessionKey,
+  telemetryKey,
+} from './keys';
+import type { ChargerUpdate, SessionUpsert } from './sessions';
 
 /**
  * The DocumentClient converts plain JS objects to DynamoDB's typed format
@@ -31,7 +48,7 @@ export function createDocumentClient(): DynamoDBDocumentClient {
 export function createFleetRepo(
   tableName: string,
   client: DynamoDBDocumentClient = createDocumentClient(),
-): FleetRepo {
+): IngestRepo {
   return {
     async putTelemetry(record: TelemetryRecord): Promise<void> {
       const { type: _messageType, ...fields } = record;
@@ -130,6 +147,100 @@ export function createFleetRepo(
         ) {
           throw new ConcurrentUpdateError(aircraftId);
         }
+        throw err;
+      }
+    },
+    async upsertSession(session: SessionUpsert): Promise<void> {
+      const isEnd = session.event === 'END';
+      // Both events write every identity field, so whichever arrives first creates a
+      // complete item. START uses if_not_exists so it can't undo a COMPLETED status.
+      const set = [
+        '#type = :type',
+        '#aircraftId = :aircraftId',
+        '#chargerId = :chargerId',
+        '#baseId = :baseId',
+        '#powerKw = :powerKw',
+        '#startedAt = :startedAt',
+        '#gsi1pk = :gsi1pk',
+        '#gsi1sk = :gsi1sk',
+        isEnd ? '#status = :completed' : '#status = if_not_exists(#status, :active)',
+        ...(isEnd ? ['#endedAt = :endedAt', '#energyKwh = :energyKwh'] : []),
+      ];
+      const gsi1 = chargerSessionGsi1(session.chargerId, session.startedAt);
+      await client.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: sessionKey(session.aircraftId, session.startedAt),
+          UpdateExpression: `SET ${set.join(', ')}`,
+          ExpressionAttributeNames: {
+            '#type': 'type',
+            '#aircraftId': 'aircraftId',
+            '#chargerId': 'chargerId',
+            '#baseId': 'baseId',
+            '#powerKw': 'powerKw',
+            '#startedAt': 'startedAt',
+            '#gsi1pk': 'GSI1PK',
+            '#gsi1sk': 'GSI1SK',
+            '#status': 'status',
+            ...(isEnd && { '#endedAt': 'endedAt', '#energyKwh': 'energyKwh' }),
+          },
+          ExpressionAttributeValues: {
+            ':type': 'ChargingSession',
+            ':aircraftId': session.aircraftId,
+            ':chargerId': session.chargerId,
+            ':baseId': session.baseId,
+            ':powerKw': session.powerKw,
+            ':startedAt': session.startedAt,
+            ':gsi1pk': gsi1.GSI1PK,
+            ':gsi1sk': gsi1.GSI1SK,
+            ...(isEnd
+              ? { ':completed': 'COMPLETED', ':endedAt': session.endedAt, ':energyKwh': session.energyKwh }
+              : { ':active': 'ACTIVE' }),
+          },
+        }),
+      );
+    },
+
+    async updateCharger(update: ChargerUpdate): Promise<'APPLIED' | 'STALE'> {
+      const gsi1 = chargerBaseGsi1(update.baseId, update.chargerId);
+      try {
+        await client.send(
+          new UpdateCommand({
+            TableName: tableName,
+            Key: chargerMetaKey(update.chargerId),
+            UpdateExpression:
+              'SET #type = :type, #chargerId = :chargerId, #baseId = :baseId, #powerKw = :powerKw, ' +
+              '#gsi1pk = :gsi1pk, #gsi1sk = :gsi1sk, #status = :status, ' +
+              '#currentAircraftId = :currentAircraftId, #lastEventAt = :eventAt',
+            // Ordering guard: only a strictly newer event changes the charger's status.
+            ConditionExpression: 'attribute_not_exists(#lastEventAt) OR #lastEventAt < :eventAt',
+            ExpressionAttributeNames: {
+              '#type': 'type',
+              '#chargerId': 'chargerId',
+              '#baseId': 'baseId',
+              '#powerKw': 'powerKw',
+              '#gsi1pk': 'GSI1PK',
+              '#gsi1sk': 'GSI1SK',
+              '#status': 'status',
+              '#currentAircraftId': 'currentAircraftId',
+              '#lastEventAt': 'lastEventAt',
+            },
+            ExpressionAttributeValues: {
+              ':type': 'Charger',
+              ':chargerId': update.chargerId,
+              ':baseId': update.baseId,
+              ':powerKw': update.powerKw,
+              ':gsi1pk': gsi1.GSI1PK,
+              ':gsi1sk': gsi1.GSI1SK,
+              ':status': update.status,
+              ':currentAircraftId': update.currentAircraftId,
+              ':eventAt': update.eventAt,
+            },
+          }),
+        );
+        return 'APPLIED';
+      } catch (err) {
+        if (err instanceof ConditionalCheckFailedException) return 'STALE';
         throw err;
       }
     },

@@ -3,8 +3,12 @@ import {
   aircraftBaseGsi1,
   aircraftMetaKey,
   alertKey,
+  chargerBaseGsi1,
+  chargerMetaKey,
+  chargerSessionGsi1,
   normalizeTimestamp,
   openAlertGsi1,
+  sessionKey,
   telemetryKey,
 } from '../src/lib/keys';
 
@@ -77,5 +81,27 @@ describe('open alerts index ordering', () => {
 
   test('severity keys are what AP12 filters on', () => {
     expect(SEVERITY_KEY).toEqual({ CRITICAL: '3-CRITICAL', WARNING: '2-WARNING', INFO: '1-INFO' });
+  });
+});
+
+describe('charger and session keys', () => {
+  test('charger META and base membership', () => {
+    expect(chargerMetaKey('C-BTV-1')).toEqual({ PK: 'CHARGER#C-BTV-1', SK: 'META' });
+    expect(chargerBaseGsi1('BASE-BTV', 'C-BTV-1')).toEqual({ GSI1PK: 'BASE#BASE-BTV', GSI1SK: 'CHARGER#C-BTV-1' });
+  });
+
+  test('a session lives under the aircraft and is indexed under the charger', () => {
+    expect(sessionKey('A-101', '2026-12-07T14:00:00Z')).toEqual({
+      PK: 'AIRCRAFT#A-101',
+      SK: 'SESSION#2026-12-07T14:00:00.000Z',
+    });
+    expect(chargerSessionGsi1('C-BTV-1', '2026-12-07T14:00:00Z')).toEqual({
+      GSI1PK: 'CHARGER#C-BTV-1',
+      GSI1SK: 'SESSION#2026-12-07T14:00:00.000Z',
+    });
+  });
+
+  test('rejects ids containing #', () => {
+    expect(() => chargerMetaKey('C#1')).toThrow('Invalid chargerId');
   });
 });

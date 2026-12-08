@@ -9,6 +9,7 @@ import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations
 import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { Construct } from 'constructs';
+import { Simulator } from './simulator';
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
 
@@ -49,13 +50,54 @@ export class InfraStack extends cdk.Stack {
     // No table grant: /health doesn't touch DynamoDB (least privilege).
 
     // HTTP API (API Gateway v2). The $default stage auto-deploys on every change.
-    this.httpApi = new apigwv2.HttpApi(this, 'FleetApi');
+    this.httpApi = new apigwv2.HttpApi(this, 'FleetApi', {
+      // CORS: API Gateway answers browser preflight (OPTIONS) requests itself and adds
+      // the CORS headers to Lambda responses. localhost:3000 is the Day 4 dev server.
+      corsPreflight: {
+        allowOrigins: ['http://localhost:3000'],
+        allowMethods: [apigwv2.CorsHttpMethod.GET, apigwv2.CorsHttpMethod.POST],
+        allowHeaders: ['content-type'],
+        maxAge: cdk.Duration.days(1),
+      },
+    });
+
+    // Throttle every route on the $default stage. The API has no auth yet and one
+    // route writes, so this caps what a misbehaving client can cost.
+    // HttpApi has no prop for this, so set it on the underlying CloudFormation
+    // resource (a CDK "escape hatch").
+    const defaultStage = this.httpApi.defaultStage?.node.defaultChild as apigwv2.CfnStage;
+    defaultStage.defaultRouteSettings = { throttlingRateLimit: 20, throttlingBurstLimit: 40 };
+
     this.httpApi.addRoutes({
       path: '/health',
       methods: [apigwv2.HttpMethod.GET],
       // Lambda proxy integration; also adds the permission for API Gateway to invoke it.
       integration: new HttpLambdaIntegration('HealthIntegration', healthFn),
     });
+
+    // One Lambda serves every data route; it dispatches on event.routeKey
+    // (services/src/lib/api/routes.ts). Keep this list in sync with that table.
+    const apiFn = this.serviceFunction('ApiFn', 'api.ts', {
+      timeout: cdk.Duration.seconds(10),
+    });
+    // Reads (GetItem, Query on the table and GSI1) plus UpdateItem for resolving alerts.
+    this.table.grant(apiFn, 'dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:UpdateItem');
+
+    const apiIntegration = new HttpLambdaIntegration('ApiIntegration', apiFn);
+    const apiRoutes: [apigwv2.HttpMethod, string][] = [
+      [apigwv2.HttpMethod.GET, '/bases/{baseId}/aircraft'],
+      [apigwv2.HttpMethod.GET, '/bases/{baseId}/chargers'],
+      [apigwv2.HttpMethod.GET, '/aircraft/{aircraftId}'],
+      [apigwv2.HttpMethod.GET, '/aircraft/{aircraftId}/telemetry'],
+      [apigwv2.HttpMethod.GET, '/aircraft/{aircraftId}/sessions'],
+      [apigwv2.HttpMethod.GET, '/aircraft/{aircraftId}/alerts'],
+      [apigwv2.HttpMethod.GET, '/chargers/{chargerId}/sessions'],
+      [apigwv2.HttpMethod.GET, '/alerts'],
+      [apigwv2.HttpMethod.POST, '/aircraft/{aircraftId}/alerts/resolve'],
+    ];
+    for (const [method, routePath] of apiRoutes) {
+      this.httpApi.addRoutes({ path: routePath, methods: [method], integration: apiIntegration });
+    }
 
     // ---------- Write side: telemetry ingestion ----------
 
@@ -95,7 +137,19 @@ export class InfraStack extends cdk.Stack {
       }),
     );
 
+    // ---------- Simulator: Fargate Spot service publishing to the queue ----------
+
+    // Pause with `cdk deploy -c simulatorTasks=0` (no running task, ~$0).
+    const simulatorTasks = Number(this.node.tryGetContext('simulatorTasks') ?? 1);
+    const simulator = new Simulator(this, 'Simulator', {
+      queue: this.telemetryQueue,
+      desiredCount: simulatorTasks,
+      tickSeconds: 15,
+    });
+
     new cdk.CfnOutput(this, 'ApiUrl', { value: this.httpApi.apiEndpoint });
+    new cdk.CfnOutput(this, 'SimulatorCluster', { value: simulator.service.cluster.clusterName });
+    new cdk.CfnOutput(this, 'SimulatorService', { value: simulator.service.serviceName });
     new cdk.CfnOutput(this, 'TableName', { value: this.table.tableName });
     new cdk.CfnOutput(this, 'TelemetryQueueUrl', { value: this.telemetryQueue.queueUrl });
     new cdk.CfnOutput(this, 'TelemetryDlqUrl', { value: telemetryDlq.queueUrl });
