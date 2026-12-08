@@ -1,11 +1,14 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as cdk from 'aws-cdk-lib/core';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { InfraStack } from '../lib/infra-stack';
 
 // Synthesizing bundles the Lambda with esbuild, so build the template once.
 let template: Template;
+let app: cdk.App;
 beforeAll(() => {
-  const app = new cdk.App();
+  app = new cdk.App();
   const stack = new InfraStack(app, 'TestStack', {
     env: { account: '123456789012', region: 'us-east-1' },
   });
@@ -158,6 +161,20 @@ describe('simulator', () => {
         ]),
       },
     });
+  });
+
+  test('staged Docker build context has the Dockerfile and sources, not the whole repo', () => {
+    // CDK copies the context into cdk.out, applying .dockerignore, and builds from that copy.
+    const outdir = app.synth().directory;
+    const assetDir = fs
+      .readdirSync(outdir)
+      .map((name) => path.join(outdir, name))
+      .find((dir) => fs.existsSync(path.join(dir, 'simulator', 'src', 'main.ts')));
+    expect(assetDir).toBeDefined();
+    expect(fs.existsSync(path.join(assetDir!, 'simulator', 'Dockerfile'))).toBe(true);
+    expect(fs.existsSync(path.join(assetDir!, 'shared', 'src', 'index.ts'))).toBe(true);
+    expect(fs.existsSync(path.join(assetDir!, 'node_modules'))).toBe(false);
+    expect(fs.existsSync(path.join(assetDir!, 'infra', 'lib'))).toBe(false);
   });
 
   test('can be paused with -c simulatorTasks=0', () => {

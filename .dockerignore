@@ -1,6 +1,8 @@
 # Allowlist: the simulator image's build context is the repo root, so ignore
 # everything except what simulator/Dockerfile copies. This also keeps CDK's image
 # asset hash stable: the image is rebuilt only when these files change.
+# The Dockerfile must be listed too: CDK copies only non-ignored files into cdk.out
+# and builds from that copy.
 *
 !package.json
 !package-lock.json
@@ -8,5 +10,6 @@
 !services/package.json
 !shared/package.json
 !shared/src
+!simulator/Dockerfile
 !simulator/package.json
 !simulator/src
