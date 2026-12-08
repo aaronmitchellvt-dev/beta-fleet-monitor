@@ -1,14 +1,14 @@
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_RANGE, resolveRange, validateRangeSearch } from '../src/lib/range';
+import { DEFAULT_RANGE, resolveRange, parseRangeSearch } from '../src/lib/range';
 
-describe('validateRangeSearch', () => {
+describe('parseRangeSearch', () => {
   test('accepts presets', () => {
-    expect(validateRangeSearch({ range: '6h' })).toEqual({ range: '6h' });
+    expect(parseRangeSearch({ range: '6h' })).toEqual({ range: '6h' });
   });
 
   test('accepts a valid custom range', () => {
     const search = { range: 'custom', from: '2026-12-08T10:00:00Z', to: '2026-12-08T12:00:00Z' };
-    expect(validateRangeSearch(search)).toEqual(search);
+    expect(parseRangeSearch(search)).toEqual(search);
   });
 
   test.each([
@@ -18,7 +18,7 @@ describe('validateRangeSearch', () => {
     [{ range: 'custom', from: 'yesterday', to: '2026-12-08T12:00:00Z' }],
     [{ range: 'custom', from: '2026-12-08T12:00:00Z', to: '2026-12-08T10:00:00Z' }],
   ])('falls back to the default for %j', (search) => {
-    expect(validateRangeSearch(search)).toEqual(DEFAULT_RANGE);
+    expect(parseRangeSearch(search)).toEqual(DEFAULT_RANGE);
   });
 });
 

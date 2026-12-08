@@ -1,11 +1,13 @@
 /**
  * The aircraft detail page's time range lives in the URL (?range=6h, or
  * ?range=custom&from=...&to=...), so a view can be shared or bookmarked and the back
- * button works. validateRangeSearch is the route's validateSearch: it turns untrusted
- * query-string values into a typed object, falling back to the default.
+ * button works. parseRangeSearch turns untrusted query-string values into a typed object,
+ * falling back to the default.
  *
  * Plain TypeScript instead of zod, so the validator adds nothing to the browser bundle.
  */
+import type { SearchSchemaInput } from '@tanstack/react-router';
+
 export const RANGE_PRESETS = {
   '1h': 60 * 60 * 1000,
   '6h': 6 * 60 * 60 * 1000,
@@ -26,7 +28,15 @@ const isPreset = (value: unknown): value is RangePreset =>
 const isIsoDate = (value: unknown): value is string =>
   typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && !Number.isNaN(Date.parse(value));
 
-export function validateRangeSearch(search: Record<string, unknown>): RangeSearch {
+/** What a link may pass: every field optional, so links to the page need no search params. */
+export interface RangeSearchInput {
+  range?: unknown;
+  from?: unknown;
+  to?: unknown;
+}
+
+/** Untrusted query-string values in, a valid range out (or the default). */
+export function parseRangeSearch(search: RangeSearchInput): RangeSearch {
   if (isPreset(search.range)) return { range: search.range };
   if (
     search.range === 'custom' &&
@@ -38,6 +48,14 @@ export function validateRangeSearch(search: Record<string, unknown>): RangeSearc
   }
   return DEFAULT_RANGE;
 }
+
+/**
+ * The route's validateSearch. The SearchSchemaInput tag tells TanStack Router to use
+ * RangeSearchInput (all optional) as what links must pass; without it the router
+ * assumes input = output and every link would have to spell out ?range=.
+ */
+export const validateRangeSearch = (search: RangeSearchInput & SearchSchemaInput): RangeSearch =>
+  parseRangeSearch(search);
 
 /**
  * The concrete [from, to] window. For presets, `now` is rounded down to the minute

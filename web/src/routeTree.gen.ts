@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AlertsRouteImport } from './routes/alerts'
 import { Route as AircraftAircraftIdRouteImport } from './routes/aircraft.$aircraftId'
 import { Route as ChargersIndexRouteImport } from './routes/chargers.index'
+import { Route as ChargersChargerIdRouteImport } from './routes/chargers.$chargerId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -34,17 +35,24 @@ const ChargersIndexRoute = ChargersIndexRouteImport.update({
   path: '/chargers/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ChargersChargerIdRoute = ChargersChargerIdRouteImport.update({
+  id: '/chargers/$chargerId',
+  path: '/chargers/$chargerId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/alerts': typeof AlertsRoute
   '/aircraft/$aircraftId': typeof AircraftAircraftIdRoute
+  '/chargers/$chargerId': typeof ChargersChargerIdRoute
   '/chargers/': typeof ChargersIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/alerts': typeof AlertsRoute
   '/aircraft/$aircraftId': typeof AircraftAircraftIdRoute
+  '/chargers/$chargerId': typeof ChargersChargerIdRoute
   '/chargers': typeof ChargersIndexRoute
 }
 export interface FileRoutesById {
@@ -52,20 +60,38 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/alerts': typeof AlertsRoute
   '/aircraft/$aircraftId': typeof AircraftAircraftIdRoute
+  '/chargers/$chargerId': typeof ChargersChargerIdRoute
   '/chargers/': typeof ChargersIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/alerts' | '/aircraft/$aircraftId' | '/chargers/'
+  fullPaths:
+    | '/'
+    | '/alerts'
+    | '/aircraft/$aircraftId'
+    | '/chargers/$chargerId'
+    | '/chargers/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/alerts' | '/aircraft/$aircraftId' | '/chargers'
-  id: '__root__' | '/' | '/alerts' | '/aircraft/$aircraftId' | '/chargers/'
+  to:
+    | '/'
+    | '/alerts'
+    | '/aircraft/$aircraftId'
+    | '/chargers/$chargerId'
+    | '/chargers'
+  id:
+    | '__root__'
+    | '/'
+    | '/alerts'
+    | '/aircraft/$aircraftId'
+    | '/chargers/$chargerId'
+    | '/chargers/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AlertsRoute: typeof AlertsRoute
   AircraftAircraftIdRoute: typeof AircraftAircraftIdRoute
+  ChargersChargerIdRoute: typeof ChargersChargerIdRoute
   ChargersIndexRoute: typeof ChargersIndexRoute
 }
 
@@ -99,6 +125,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChargersIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/chargers/$chargerId': {
+      id: '/chargers/$chargerId'
+      path: '/chargers/$chargerId'
+      fullPath: '/chargers/$chargerId'
+      preLoaderRoute: typeof ChargersChargerIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -106,6 +139,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AlertsRoute: AlertsRoute,
   AircraftAircraftIdRoute: AircraftAircraftIdRoute,
+  ChargersChargerIdRoute: ChargersChargerIdRoute,
   ChargersIndexRoute: ChargersIndexRoute,
 }
 export const routeTree = rootRouteImport
