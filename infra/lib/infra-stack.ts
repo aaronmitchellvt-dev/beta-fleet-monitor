@@ -3,8 +3,10 @@ import * as cdk from 'aws-cdk-lib/core';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { Construct } from 'constructs';
 
@@ -13,6 +15,7 @@ const REPO_ROOT = path.join(__dirname, '..', '..');
 export class InfraStack extends cdk.Stack {
   public readonly table: dynamodb.TableV2;
   public readonly httpApi: apigwv2.HttpApi;
+  public readonly telemetryQueue: sqs.Queue;
 
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, props);
@@ -38,29 +41,12 @@ export class InfraStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
-    // Explicit log group so logs expire instead of being retained (and billed) forever.
-    const healthLogGroup = new logs.LogGroup(this, 'HealthFnLogs', {
-      retention: logs.RetentionDays.ONE_WEEK,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-    });
+    // ---------- Read side: HTTP API ----------
 
-    // NodejsFunction bundles the TypeScript entry with esbuild at synth time.
-    const healthFn = new NodejsFunction(this, 'HealthFn', {
-      entry: path.join(REPO_ROOT, 'services', 'src', 'handlers', 'health.ts'),
-      handler: 'handler',
-      // npm workspaces: one lockfile at the repo root. projectRoot defaults to its
-      // directory, which contains both the entry file and esbuild.
-      depsLockFilePath: path.join(REPO_ROOT, 'package-lock.json'),
-      runtime: lambda.Runtime.NODEJS_22_X,
-      architecture: lambda.Architecture.ARM_64, // Graviton: cheaper per GB-second
-      memorySize: 256,
+    const healthFn = this.serviceFunction('HealthFn', 'health.ts', {
       timeout: cdk.Duration.seconds(10),
-      logGroup: healthLogGroup,
-      environment: {
-        TABLE_NAME: this.table.tableName,
-      },
     });
-    // No table grant yet: /health doesn't touch DynamoDB (least privilege).
+    // No table grant: /health doesn't touch DynamoDB (least privilege).
 
     // HTTP API (API Gateway v2). The $default stage auto-deploys on every change.
     this.httpApi = new apigwv2.HttpApi(this, 'FleetApi');
@@ -71,7 +57,87 @@ export class InfraStack extends cdk.Stack {
       integration: new HttpLambdaIntegration('HealthIntegration', healthFn),
     });
 
+    // ---------- Write side: telemetry ingestion ----------
+
+    // Messages that fail processing 3 times land here for inspection instead of
+    // retrying forever.
+    const telemetryDlq = new sqs.Queue(this, 'TelemetryDLQ', {
+      retentionPeriod: cdk.Duration.days(14),
+      encryption: sqs.QueueEncryption.SQS_MANAGED,
+      enforceSSL: true,
+    });
+
+    const ingestTimeout = cdk.Duration.seconds(30);
+
+    this.telemetryQueue = new sqs.Queue(this, 'TelemetryQueue', {
+      // While a batch is being processed its messages are hidden from other consumers.
+      // AWS recommends >= 6x the consumer Lambda timeout.
+      visibilityTimeout: cdk.Duration.seconds(ingestTimeout.toSeconds() * 6),
+      deadLetterQueue: { queue: telemetryDlq, maxReceiveCount: 3 },
+      encryption: sqs.QueueEncryption.SQS_MANAGED,
+      enforceSSL: true,
+    });
+
+    const ingestFn = this.serviceFunction('IngestFn', 'ingest.ts', {
+      timeout: ingestTimeout,
+    });
+    // Least privilege: exactly what services/src/lib/db.ts calls. A TransactWriteItems
+    // call is authorized by the item-level actions inside it (Update, Put).
+    this.table.grant(ingestFn, 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem');
+
+    // Event source mapping: AWS polls the queue and invokes the function with batches,
+    // then deletes the messages that succeeded. reportBatchItemFailures lets the handler
+    // return only the failed message IDs so the rest of the batch isn't retried.
+    ingestFn.addEventSource(
+      new SqsEventSource(this.telemetryQueue, {
+        batchSize: 10,
+        reportBatchItemFailures: true,
+      }),
+    );
+
     new cdk.CfnOutput(this, 'ApiUrl', { value: this.httpApi.apiEndpoint });
     new cdk.CfnOutput(this, 'TableName', { value: this.table.tableName });
+    new cdk.CfnOutput(this, 'TelemetryQueueUrl', { value: this.telemetryQueue.queueUrl });
+    new cdk.CfnOutput(this, 'TelemetryDlqUrl', { value: telemetryDlq.queueUrl });
+  }
+
+  /**
+   * A Lambda for a handler in services/src/handlers, with the project defaults:
+   * Node 22 on arm64, esbuild bundling, and logs that expire after a week.
+   * Construct ids (`<id>` and `<id>Logs`) determine CloudFormation logical ids,
+   * so don't rename them for deployed functions.
+   */
+  private serviceFunction(
+    id: string,
+    handlerFile: string,
+    props: { timeout: cdk.Duration },
+  ): NodejsFunction {
+    // Explicit log group so logs expire instead of being retained (and billed) forever.
+    const logGroup = new logs.LogGroup(this, `${id}Logs`, {
+      retention: logs.RetentionDays.ONE_WEEK,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
+    // NodejsFunction bundles the TypeScript entry with esbuild at synth time.
+    // @aws-sdk/* is left out of the bundle: the Node 22 runtime already provides it.
+    return new NodejsFunction(this, id, {
+      entry: path.join(REPO_ROOT, 'services', 'src', 'handlers', handlerFile),
+      handler: 'handler',
+      // npm workspaces: one lockfile at the repo root. projectRoot defaults to its
+      // directory, which contains the entry file, shared/, and esbuild.
+      depsLockFilePath: path.join(REPO_ROOT, 'package-lock.json'),
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64, // Graviton: cheaper per GB-second
+      memorySize: 256,
+      timeout: props.timeout,
+      logGroup,
+      // Minify to cut cold-start parse time (zod alone is ~730 KB unminified);
+      // source maps keep stack traces readable. Node only applies them with this flag.
+      bundling: { minify: true, sourceMap: true },
+      environment: {
+        TABLE_NAME: this.table.tableName,
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+    });
   }
 }

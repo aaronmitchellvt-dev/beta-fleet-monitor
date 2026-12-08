@@ -1,0 +1,17 @@
+{
+  // Type-check only. Consumers (esbuild, tsc in services) read the .ts source directly.
+  // Run: npm run typecheck -w @bfm/shared
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "lib": ["es2022"],
+    "strict": true,
+    "noImplicitReturns": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": []
+  },
+  "include": ["src/**/*.ts"]
+}
