@@ -1,6 +1,6 @@
 /**
  * DynamoDB implementation of the ingestion ports (FleetRepo + SessionRepo).
- * The only module that talks to DynamoDB.
+ * db-read.ts is the read side; these two modules are the only ones that talk to DynamoDB.
  * All keys come from keys.ts.
  */
 import {
