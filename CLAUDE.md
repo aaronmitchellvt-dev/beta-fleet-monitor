@@ -67,23 +67,28 @@ All deployed and verified.
 Day 4 (branch feat/dashboard): TanStack Start dashboard in web/, SPA mode, MUI + MUI X Charts,
 all four views running locally against the deployed API (loaders + TanStack Query, 15 s polling,
 typed search params, optimistic resolve, lazy-loaded charts). Not hosted yet.
-Next: Day 5: host the SPA on S3 + CloudFront (add its origin to the API's CORS), GitHub Actions
-CI/CD with OIDC, README polish. SNS alert notifications deferred.
+Day 5 (branch feat/hosting-and-ci): dashboard hosted on S3 + CloudFront (WebUrl output:
+https://d1obhypui8cpt9.cloudfront.net); GitHub Actions CI on PRs and deploy on merge to main via an OIDC role
+(stack BetaFleetMonitorCi, deployed by hand once). Repo variables: AWS_DEPLOY_ROLE_ARN, optional
+SIMULATOR_TASKS. SNS alert notifications deferred; API has no auth.
 
 
 ## Architecture
 - infra/: AWS CDK (TypeScript). All AWS resources are defined here, never in console.
 - services/: Lambda handlers (API + SQS ingestion), TypeScript.
 - simulator/: Containerized telemetry generator, runs on ECS Fargate.
-- web/: TanStack Start app (TanStack Router + Query), TypeScript.
+- web/: TanStack Start app (TanStack Router + Query), TypeScript. Hosted on S3 + CloudFront.
+- .github/workflows/: ci.yml (PR checks), deploy.yml (merge to main -> cdk deploy via OIDC).
 - shared/: Types and zod schemas shared across packages (@bfm/shared; imported as TS source).
 - Data: single DynamoDB table (PK/SK + GSI1). See docs/access-patterns.md.
 
 ## Commands
 - All packages (from repo root): `npm install`, `npm run typecheck`, `npm test`
-- Infra: `cd infra && npx cdk synth | diff | deploy`. Deploy needs Docker Desktop running
-  (CDK builds the simulator image). Pause the simulator: `npx cdk deploy -c simulatorTasks=0` (a later deploy without
-  the flag starts it again).
+- Infra: `cd infra && npx cdk synth | diff | deploy`. Two stacks: BetaFleetMonitor (the app) and
+  BetaFleetMonitorCi (the GitHub OIDC deploy role). Synth needs a web build first (`npm run build -w web`);
+  deploy needs Docker Desktop running (CDK builds the simulator image). Merges to main deploy the
+  app stack through GitHub Actions. Pause the simulator: `npx cdk deploy -c simulatorTasks=0` (a later
+  deploy without the flag starts it again; for CI deploys set the repo variable SIMULATOR_TASKS=0).
 - Simulator locally: `QUEUE_URL=<TelemetryQueueUrl output> npm run simulate -w simulator`
   (Ctrl-C ends open sessions cleanly).
 - Web: `cd web && npm run dev | build | test | typecheck`. Needs web/.env.local (copy
