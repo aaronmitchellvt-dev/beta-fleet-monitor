@@ -102,8 +102,8 @@ test('API Lambda can read (table and GSI1) and update, nothing else', () => {
   });
 });
 
-test('Lambda and simulator logs expire after one week', () => {
-  template.resourceCountIs('AWS::Logs::LogGroup', 4);
+test('Lambda, simulator and web deployment logs expire after one week', () => {
+  template.resourceCountIs('AWS::Logs::LogGroup', 5);
   template.allResourcesProperties('AWS::Logs::LogGroup', {
     RetentionInDays: 7,
   });

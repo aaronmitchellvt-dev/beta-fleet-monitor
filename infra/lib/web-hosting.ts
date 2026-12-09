@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cdk from 'aws-cdk-lib/core';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
@@ -83,6 +84,16 @@ function handler(event) {
     // Two deployments because the two kinds of file need different Cache-Control.
     // Neither prunes: deleting old hashed assets would break browsers that still have
     // the previous shell open. They're small, so leftovers cost ~nothing.
+    //
+    // Both share one CDK-provided Lambda. Give it an explicit log group: otherwise CDK
+    // creates one after the function, and it can race the log group Lambda creates
+    // itself ("A conflicting operation is currently in progress"). With this, the
+    // function depends on the log group, so it's created first. Shared by both
+    // deployments because they use the same function.
+    const deployLogs = new logs.LogGroup(this, 'DeployLogs', {
+      retention: logs.RetentionDays.ONE_WEEK,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
     const assets = new s3deploy.BucketDeployment(this, 'DeployAssets', {
       sources: [s3deploy.Source.asset(path.join(props.distPath, 'assets'))],
       destinationBucket: this.bucket,
@@ -94,6 +105,7 @@ function handler(event) {
         s3deploy.CacheControl.immutable(),
       ],
       prune: false,
+      logGroup: deployLogs,
     });
 
     const shell = new s3deploy.BucketDeployment(this, 'DeployShell', {
@@ -104,6 +116,7 @@ function handler(event) {
       // Clear any cached copy at the edge after uploading the new shell.
       distribution: this.distribution,
       distributionPaths: ['/_shell.html'],
+      logGroup: deployLogs,
     });
     // Upload the assets first, so the new shell never references a file not there yet.
     shell.node.addDependency(assets);
