@@ -64,7 +64,11 @@ Day 3 (branch feat/simulator-and-read-api): charging session events (W2) and cha
 read API (one ApiFn Lambda, 9 routes, CORS for localhost:3000, throttled); simulator workspace
 running as an always-on Fargate Spot service (~$13/month; pause with -c simulatorTasks=0).
 All deployed and verified.
-Next: Day 4: TanStack Start dashboard in web/ (the four UI views). SNS alert notifications deferred.
+Day 4 (branch feat/dashboard): TanStack Start dashboard in web/, SPA mode, MUI + MUI X Charts,
+all four views running locally against the deployed API (loaders + TanStack Query, 15 s polling,
+typed search params, optimistic resolve, lazy-loaded charts). Not hosted yet.
+Next: Day 5: host the SPA on S3 + CloudFront (add its origin to the API's CORS), GitHub Actions
+CI/CD with OIDC, README polish. SNS alert notifications deferred.
 
 
 ## Architecture
@@ -82,7 +86,9 @@ Next: Day 4: TanStack Start dashboard in web/ (the four UI views). SNS alert not
   the flag starts it again).
 - Simulator locally: `QUEUE_URL=<TelemetryQueueUrl output> npm run simulate -w simulator`
   (Ctrl-C ends open sessions cleanly).
-- Web: `cd web && npm run dev | test | lint`
+- Web: `cd web && npm run dev | build | test | typecheck`. Needs web/.env.local (copy
+  web/.env.example, set VITE_API_URL to the ApiUrl output). Dev server is localhost:3000 (the API's
+  CORS origin). `npm test` goes through scripts/vitest.mjs (fixes lowercase Windows drive letters).
 - Typecheck everything before committing.
 
 ## Conventions
