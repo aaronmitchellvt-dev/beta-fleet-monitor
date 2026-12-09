@@ -8,6 +8,8 @@ beforeAll(() => {
   const stack = new CiStack(app, 'TestCi', {
     env: { account: '123456789012', region: 'us-east-1' },
     githubRepo: 'octo/repo',
+    githubOwnerId: 111,
+    githubRepoId: 222,
     deployBranch: 'main',
     appStackName: 'AppStack',
   });
@@ -27,7 +29,7 @@ test('trusts GitHub OIDC tokens only for the main branch of this repo', () => {
           Condition: {
             StringEquals: {
               'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-              'token.actions.githubusercontent.com:sub': 'repo:octo/repo:ref:refs/heads/main',
+              'token.actions.githubusercontent.com:sub': 'repo:octo@111/repo@222:ref:refs/heads/main',
             },
           },
         }),
