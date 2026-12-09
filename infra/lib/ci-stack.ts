@@ -5,6 +5,13 @@ import { Construct } from 'constructs';
 export interface CiStackProps extends cdk.StackProps {
   /** `owner/repo` on GitHub. */
   readonly githubRepo: string;
+  /**
+   * GitHub's numeric IDs for the owner and the repo. GitHub puts them in the token's
+   * `sub` claim (`repo:owner@ownerId/repo@repoId:...`). They never change, so if the
+   * repo were deleted and someone recreated `owner/repo`, their tokens wouldn't match.
+   */
+  readonly githubOwnerId: number;
+  readonly githubRepoId: number;
   /** The only branch whose workflows may deploy. */
   readonly deployBranch: string;
   /** The app stack the deploy workflow reads outputs from. */
@@ -34,14 +41,15 @@ export class CiStack extends cdk.Stack {
       clientIds: ['sts.amazonaws.com'],
     });
 
+    const [owner, repo] = props.githubRepo.split('/');
     this.deployRole = new iam.Role(this, 'GitHubDeployRole', {
-      description: `GitHub Actions deploys from ${props.githubRepo}@${props.deployBranch}`,
+      description: `GitHub Actions deploys from ${props.githubRepo} (${props.deployBranch})`,
       // Only tokens minted for this repo's deploy branch, intended for AWS STS.
       // Pull requests (refs/pull/...) and forks have a different `sub`, so they can't.
       assumedBy: new iam.WebIdentityPrincipal(github.oidcProviderArn, {
         StringEquals: {
           'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-          'token.actions.githubusercontent.com:sub': `repo:${props.githubRepo}:ref:refs/heads/${props.deployBranch}`,
+          'token.actions.githubusercontent.com:sub': `repo:${owner}@${props.githubOwnerId}/${repo}@${props.githubRepoId}:ref:refs/heads/${props.deployBranch}`,
         },
       }),
       maxSessionDuration: cdk.Duration.hours(1),

@@ -13,6 +13,9 @@ const appStack = new InfraStack(app, 'BetaFleetMonitor', { env });
 new CiStack(app, 'BetaFleetMonitorCi', {
   env,
   githubRepo: 'aaronmitchellvt-dev/beta-fleet-monitor',
+  // From https://api.github.com/repos/aaronmitchellvt-dev/beta-fleet-monitor (owner.id, id).
+  githubOwnerId: 325790213,
+  githubRepoId: 1485199457,
   deployBranch: 'main',
   appStackName: appStack.stackName,
 });
