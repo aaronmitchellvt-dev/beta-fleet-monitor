@@ -5,7 +5,8 @@
     "infra",
     "services",
     "shared",
-    "simulator"
+    "simulator",
+    "web"
   ],
   "engines": {
     "node": ">=22"
@@ -15,6 +16,7 @@
     "test": "npm test --workspaces --if-present"
   },
   "devDependencies": {
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "vite": "^8.4.2"
   }
 }
