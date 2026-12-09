@@ -1,0 +1,41 @@
+# Checks every pull request. No AWS access: tests and synth run offline.
+# Also called by deploy.yml, so main is checked by the same steps before it deploys.
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      # Installs every workspace exactly as package-lock.json pins it.
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm test
+
+      # The API URL is only baked into the bundle; any value works for a build check.
+      - name: Build dashboard
+        run: npm run build -w web
+        env:
+          VITE_API_URL: https://api.example.invalid
+
+      # Synthesizes both stacks: bundles the Lambdas and stages the hosting and
+      # simulator assets, so CDK errors show up before merge, not during deploy.
+      - name: CDK synth
+        working-directory: infra
+        run: npx cdk synth --quiet

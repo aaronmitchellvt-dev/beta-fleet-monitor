@@ -10,15 +10,21 @@ import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { Construct } from 'constructs';
 import { Simulator } from './simulator';
+import { WebHosting } from './web-hosting';
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
+
+export interface InfraStackProps extends cdk.StackProps {
+  /** The dashboard build to host. Defaults to web/dist/client; tests pass a fixture. */
+  readonly webDistPath?: string;
+}
 
 export class InfraStack extends cdk.Stack {
   public readonly table: dynamodb.TableV2;
   public readonly httpApi: apigwv2.HttpApi;
   public readonly telemetryQueue: sqs.Queue;
 
-  constructor(scope: Construct, id: string, props?: cdk.StackProps) {
+  constructor(scope: Construct, id: string, props?: InfraStackProps) {
     super(scope, id, props);
 
     // Single-table design: see docs/access-patterns.md.
@@ -42,6 +48,12 @@ export class InfraStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
+    // ---------- Dashboard: S3 + CloudFront ----------
+
+    const web = new WebHosting(this, 'Web', {
+      distPath: props?.webDistPath ?? path.join(REPO_ROOT, 'web', 'dist', 'client'),
+    });
+
     // ---------- Read side: HTTP API ----------
 
     const healthFn = this.serviceFunction('HealthFn', 'health.ts', {
@@ -52,9 +64,10 @@ export class InfraStack extends cdk.Stack {
     // HTTP API (API Gateway v2). The $default stage auto-deploys on every change.
     this.httpApi = new apigwv2.HttpApi(this, 'FleetApi', {
       // CORS: API Gateway answers browser preflight (OPTIONS) requests itself and adds
-      // the CORS headers to Lambda responses. localhost:3000 is the Day 4 dev server.
+      // the CORS headers to Lambda responses. Allowed: the hosted dashboard and the
+      // local dev server (localhost:3000).
       corsPreflight: {
-        allowOrigins: ['http://localhost:3000'],
+        allowOrigins: [web.origin, 'http://localhost:3000'],
         allowMethods: [apigwv2.CorsHttpMethod.GET, apigwv2.CorsHttpMethod.POST],
         allowHeaders: ['content-type'],
         maxAge: cdk.Duration.days(1),
@@ -148,6 +161,8 @@ export class InfraStack extends cdk.Stack {
     });
 
     new cdk.CfnOutput(this, 'ApiUrl', { value: this.httpApi.apiEndpoint });
+    new cdk.CfnOutput(this, 'WebUrl', { value: web.origin });
+    new cdk.CfnOutput(this, 'WebBucket', { value: web.bucket.bucketName });
     new cdk.CfnOutput(this, 'SimulatorCluster', { value: simulator.service.cluster.clusterName });
     new cdk.CfnOutput(this, 'SimulatorService', { value: simulator.service.serviceName });
     new cdk.CfnOutput(this, 'TableName', { value: this.table.tableName });

@@ -1,5 +1,7 @@
 *.js
 !jest.config.js
+# Test fixtures are data, not compiled output.
+!test/fixtures/**/*.js
 *.d.ts
 node_modules
 

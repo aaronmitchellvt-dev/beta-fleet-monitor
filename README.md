@@ -4,6 +4,8 @@ Charging and battery-health monitor for a simulated fleet of electric aircraft.
 A simulator streams telemetry through AWS into DynamoDB, and a dashboard shows the
 fleet, telemetry charts, charging sessions and open alerts.
 
+**Live dashboard:** https://d1obhypui8cpt9.cloudfront.net
+
 ## Architecture
 
 ```
@@ -17,8 +19,12 @@ Ingestion Lambda ──▶ DynamoDB (single table + GSI1)
                           ▲
 API Gateway (HTTP API) ──▶ API Lambda (9 read/resolve routes)
    ▲
-   │  fetch, polled every 15 s
+   │  fetch, polled every 15 s (CORS)
 Dashboard (TanStack Start SPA, web/)
+   ▲
+CloudFront (HTTPS, edge cache) ──▶ private S3 bucket (Origin Access Control)
+
+GitHub Actions: PR → CI checks; merge to main → CI checks → cdk deploy (OIDC role)
 ```
 
 - **Ingestion is idempotent and order-safe.** Each reading updates the aircraft's
@@ -27,7 +33,25 @@ Dashboard (TanStack Start SPA, web/)
 - **One DynamoDB table, no scans.** Every view is a Query on the primary key or on
   one overloaded GSI. Open alerts live in a sparse index, sorted most severe first.
   Full design: [docs/access-patterns.md](docs/access-patterns.md).
-- **Everything is defined in AWS CDK** ([infra/](infra/)).
+- **Everything is defined in AWS CDK** ([infra/](infra/)): the app stack
+  `BetaFleetMonitor`, plus `BetaFleetMonitorCi`, which holds the deploy role.
+
+## Hosting and CI/CD
+
+- **S3 + CloudFront.** The bucket is private. CloudFront reads it through Origin
+  Access Control, so the CDN is the only way in. A CloudFront Function rewrites
+  extensionless paths (`/aircraft/A-103`) to `/_shell.html`, so deep links load the
+  app, while a missing real file still returns 403 instead of a misleading 200 page.
+  Hashed assets are cached for a year (`immutable`); the shell is never cached, so a
+  deploy is live on the next page load. See [infra/lib/web-hosting.ts](infra/lib/web-hosting.ts).
+- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every PR, with no
+  AWS access: `npm ci`, typecheck, tests, the web build and `cdk synth`.
+- **CD** ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)) runs on merge to
+  main: the same checks, then `cdk deploy`. AWS access is through **OIDC**: GitHub
+  signs a short-lived token per run, and IAM exchanges it for about an hour of
+  credentials for a role. Only this repo's main branch can use the role, and it can
+  only assume the CDK bootstrap roles, so no AWS keys are stored in GitHub. See
+  [infra/lib/ci-stack.ts](infra/lib/ci-stack.ts).
 
 ## Dashboard (web/)
 
@@ -70,7 +94,8 @@ cd web && npm run dev                # http://localhost:3000
 ```
 
 Other commands: `cd web && npm run build | test | typecheck`. Infra and simulator
-commands are in [CLAUDE.md](CLAUDE.md).
+commands are in [CLAUDE.md](CLAUDE.md). The CDK app needs a web build
+(`npm run build -w web`) before it will synthesize, because it uploads `web/dist/client`.
 
 Two setup notes:
 - `vite` is a root devDependency so npm hoists it next to the TanStack Start plugin,
@@ -81,6 +106,8 @@ Two setup notes:
 
 ## Roadmap
 
-- Host the SPA on S3 + CloudFront; CI/CD with GitHub Actions and OIDC.
+- Authentication for the API (Cognito), since Resolve is a public write today.
+- Separate dev and prod environments; a runtime `config.json` instead of baking
+  `VITE_API_URL` into the build, so one build serves both.
 - SNS notifications for CRITICAL alerts.
 - Push updates (API Gateway WebSocket API) in place of polling.
