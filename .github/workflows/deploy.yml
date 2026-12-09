@@ -1,0 +1,69 @@
+# Deploys the app stack on every push to main (i.e. a merged PR), or on demand.
+# AWS access is through OIDC: no stored keys. See infra/lib/ci-stack.ts.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push waits instead of cancelling one mid-way.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # lets the job request a GitHub OIDC token
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Exchanges the OIDC token for ~1 hour credentials of the deploy role.
+      # The role ARN is a repo variable, not a secret: it's useless without the token.
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Read the API URL from the stack outputs
+        id: stack
+        run: |
+          api_url=$(aws cloudformation describe-stacks --stack-name BetaFleetMonitor \
+            --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
+          if [ -z "$api_url" ] || [ "$api_url" = "None" ]; then
+            echo "::error::No ApiUrl output on stack BetaFleetMonitor"; exit 1
+          fi
+          echo "api_url=$api_url" >> "$GITHUB_OUTPUT"
+
+      - name: Build dashboard
+        run: npm run build -w web
+        env:
+          VITE_API_URL: ${{ steps.stack.outputs.api_url }}
+
+      # Builds the simulator image (arm64; its runtime stage has no RUN steps, so no
+      # emulation is needed on this x64 runner) and deploys through CloudFormation.
+      # Set the repo variable SIMULATOR_TASKS=0 to keep the simulator paused.
+      - name: CDK deploy
+        working-directory: infra
+        run: >
+          npx cdk deploy BetaFleetMonitor
+          --require-approval never
+          -c simulatorTasks=${{ vars.SIMULATOR_TASKS || '1' }}
