@@ -5,7 +5,6 @@ import {
   Paper,
   Snackbar,
   Stack,
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -22,6 +21,7 @@ import { SEVERITIES, formatDateTime, timeAgo } from '../lib/format';
 import { useNow } from '../lib/useNow';
 import { SeverityChip } from './chips';
 import { TextLink } from './links';
+import { ScrollTable, wrapCell } from './ScrollTable';
 
 const alertKey = (a: AlertDto) => `${a.aircraftId}#${a.raisedAt}#${a.alertType}`;
 
@@ -75,7 +75,7 @@ export function AlertsFeed({ severity, onSeverityChange }: Props) {
             No open alerts. All clear.
           </Typography>
         ) : (
-          <Table>
+          <ScrollTable>
             <TableHead>
               <TableRow>
                 <TableCell>Severity</TableCell>
@@ -99,7 +99,7 @@ export function AlertsFeed({ severity, onSeverityChange }: Props) {
                       {a.baseId}
                     </Typography>
                   </TableCell>
-                  <TableCell>{a.message}</TableCell>
+                  <TableCell sx={wrapCell}>{a.message}</TableCell>
                   <TableCell>
                     {timeAgo(a.raisedAt, now)}
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
@@ -121,7 +121,7 @@ export function AlertsFeed({ severity, onSeverityChange }: Props) {
                 </TableRow>
               ))}
             </TableBody>
-          </Table>
+          </ScrollTable>
         )}
       </Paper>
 
