@@ -2,7 +2,6 @@ import { BASES } from '@bfm/shared/fleet';
 import {
   Paper,
   Stack,
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -16,6 +15,7 @@ import { ChargerStatusChip } from '../components/chips';
 import { TextLink } from '../components/links';
 import { timeAgo } from '../lib/format';
 import { useNow } from '../lib/useNow';
+import { ScrollTable } from '../components/ScrollTable';
 
 /** (3) Chargers at every base with their live status (AP8). */
 export const Route = createFileRoute('/chargers/')({
@@ -50,7 +50,7 @@ function Chargers() {
                 No chargers have reported at this base yet.
               </Typography>
             ) : (
-              <Table>
+              <ScrollTable>
                 <TableHead>
                   <TableRow>
                     <TableCell>Charger</TableCell>
@@ -85,7 +85,7 @@ function Chargers() {
                     </TableRow>
                   ))}
                 </TableBody>
-              </Table>
+              </ScrollTable>
             )}
           </Paper>
         </Stack>

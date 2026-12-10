@@ -7,7 +7,6 @@ import {
   Paper,
   Skeleton,
   Stack,
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -39,6 +38,7 @@ import {
 } from '../lib/format';
 import { RANGE_PRESETS, type RangePreset, resolveRange, validateRangeSearch } from '../lib/range';
 import { useNow } from '../lib/useNow';
+import { ScrollTable, wrapCell } from '../components/ScrollTable';
 
 /** (2) Aircraft detail: latest state, telemetry charts over a URL-driven time range, history. */
 export const Route = createFileRoute('/aircraft/$aircraftId')({
@@ -180,7 +180,7 @@ function AircraftDetail() {
             {alerts.length === 0 ? (
               <Empty>No alerts.</Empty>
             ) : (
-              <Table size="small">
+              <ScrollTable size="small">
                 <TableHead>
                   <TableRow>
                     <TableCell>Severity</TableCell>
@@ -195,7 +195,7 @@ function AircraftDetail() {
                       <TableCell>
                         <SeverityChip severity={a.severity} />
                       </TableCell>
-                      <TableCell>{a.message}</TableCell>
+                      <TableCell sx={wrapCell}>{a.message}</TableCell>
                       <TableCell>{formatDateTime(a.raisedAt)}</TableCell>
                       <TableCell sx={{ color: a.status === 'OPEN' ? 'text.primary' : 'text.secondary' }}>
                         {a.status === 'OPEN' ? 'Open' : 'Resolved'}
@@ -203,7 +203,7 @@ function AircraftDetail() {
                     </TableRow>
                   ))}
                 </TableBody>
-              </Table>
+              </ScrollTable>
             )}
           </Section>
         </Grid>
@@ -212,7 +212,7 @@ function AircraftDetail() {
             {sessions.length === 0 ? (
               <Empty>No charging sessions.</Empty>
             ) : (
-              <Table size="small">
+              <ScrollTable size="small">
                 <TableHead>
                   <TableRow>
                     <TableCell>Charger</TableCell>
@@ -235,7 +235,7 @@ function AircraftDetail() {
                     </TableRow>
                   ))}
                 </TableBody>
-              </Table>
+              </ScrollTable>
             )}
           </Section>
         </Grid>

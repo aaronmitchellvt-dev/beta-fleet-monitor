@@ -1,7 +1,6 @@
 import {
   Paper,
   Stack,
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -13,6 +12,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { chargerSessionsQuery } from '../api/queries';
 import { TextLink } from '../components/links';
 import { formatDateTime, formatDuration } from '../lib/format';
+import { ScrollTable } from '../components/ScrollTable';
 
 /** (3) One charger's session history, newest first (AP10: GSI1 CHARGER#<id>). */
 export const Route = createFileRoute('/chargers/$chargerId')({
@@ -47,7 +47,7 @@ function ChargerSessions() {
             No sessions on this charger yet.
           </Typography>
         ) : (
-          <Table>
+          <ScrollTable>
             <TableHead>
               <TableRow>
                 <TableCell>Aircraft</TableCell>
@@ -70,7 +70,7 @@ function ChargerSessions() {
                 </TableRow>
               ))}
             </TableBody>
-          </Table>
+          </ScrollTable>
         )}
       </Paper>
     </Stack>
